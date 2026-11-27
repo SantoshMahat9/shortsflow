@@ -27,6 +27,7 @@ from app.schemas import (
     AutomationSettingsUpdate,
     AutopilotRunOut,
     ClipOut,
+    ClipRerenderRequest,
     ClipUpdate,
     CreateJobFromPathOrUrl,
     CustomClipRequest,
@@ -277,6 +278,7 @@ def update_clip(clip_id: str, payload: ClipUpdate, db: Session = Depends(get_db)
 @app.post("/api/clips/{clip_id}/rerender", response_model=ClipOut)
 def rerender_clip(
     clip_id: str,
+    payload: ClipRerenderRequest | None = None,
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ClipOut:
@@ -286,7 +288,23 @@ def rerender_clip(
     job = db.get(Job, clip.job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Parent job not found")
-    updated = rerender_clip_with_template(db=db, settings=settings, clip=clip, job=job)
+
+    p = payload or ClipRerenderRequest()
+    if p.caption_template:
+        clip.caption_template = p.caption_template
+    if p.hook_title is not None:
+        clip.hook_title = p.hook_title
+
+    updated = rerender_clip_with_template(
+        db=db,
+        settings=settings,
+        clip=clip,
+        job=job,
+        reframe_mode=p.reframe_mode,
+        subtitle_mode=p.subtitle_mode,
+        include_hook_banner=p.include_hook_banner,
+        manual_center_x=p.manual_center_x,
+    )
     return ClipOut.model_validate(updated)
 
 

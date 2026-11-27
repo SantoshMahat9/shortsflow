@@ -111,8 +111,22 @@ export async function updateClip(
   return res.json();
 }
 
-export async function rerenderClip(clipId: string): Promise<ClipRecord> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/rerender`, { method: 'POST' });
+export async function rerenderClip(
+  clipId: string,
+  options?: {
+    caption_template?: CaptionTemplateId;
+    hook_title?: string;
+    reframe_mode?: 'single' | 'split' | 'gaming' | 'sports' | 'manual';
+    subtitle_mode?: 'original' | 'replace' | 'generate';
+    include_hook_banner?: boolean;
+    manual_center_x?: number;
+  }
+): Promise<ClipRecord> {
+  const res = await fetch(`${API_BASE}/api/clips/${clipId}/rerender`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options || {}),
+  });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: 'Re-render failed' }));
     throw new Error(err.detail || 'Re-render failed');

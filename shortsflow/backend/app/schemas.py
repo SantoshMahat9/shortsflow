@@ -27,6 +27,15 @@ class ClipUpdate(BaseModel):
     approved: bool | None = None
 
 
+class ClipRerenderRequest(BaseModel):
+    caption_template: CaptionTemplateId | None = None
+    hook_title: str | None = None
+    reframe_mode: str = "single"  # single | split | gaming | sports | manual
+    subtitle_mode: str = "generate"  # original | replace | generate
+    include_hook_banner: bool = False
+    manual_center_x: float = 0.5
+
+
 class ScheduleClipRequest(BaseModel):
     mode: Literal["now", "schedule"] = "schedule"
     scheduled_at: datetime | None = None

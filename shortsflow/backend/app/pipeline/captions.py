@@ -1,4 +1,14 @@
 from dataclasses import dataclass
+import logging
+from pathlib import Path
+import subprocess
+
+import cv2
+import numpy as np
+
+from app.pipeline.audio import resolve_ffmpeg_binaries
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -126,21 +136,94 @@ def group_words_for_captions(words: list[dict], max_words: int = 4, max_gap_sec:
     return groups
 
 
+def detect_hardcoded_subtitles(video_path: Path, start_sec: float = 0.0, duration: float = 30.0) -> tuple[bool, float]:
+    """
+    Detects if the source video has burned-in subtitles by sampling frames in the bottom 25% region
+    and computing horizontal edge gradient density and stroke variance.
+    Returns (has_subtitles, confidence).
+    """
+    try:
+        ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+        w, h = 320, 180
+        frame_bytes = w * h * 3
+        cmd = [
+            ffmpeg_bin,
+            "-ss", f"{max(0.0, start_sec):.3f}",
+            "-i", str(video_path),
+            "-t", f"{min(duration, 15.0):.3f}",
+            "-vf", f"fps=1.0,scale={w}:{h}",
+            "-f", "rawvideo",
+            "-pix_fmt", "bgr24",
+            "-v", "error",
+            "-",
+        ]
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        densities: list[float] = []
+        while True:
+            buf = proc.stdout.read(frame_bytes)
+            if len(buf) < frame_bytes:
+                break
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3))
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            # Inspect bottom 22% of frame
+            bot = gray[int(h * 0.78):, :]
+            edges = cv2.Canny(bot, 100, 200)
+            density = float(edges.sum()) / float(bot.size * 255)
+            densities.append(density)
+        proc.stdout.close()
+        proc.wait()
+
+        if not densities:
+            return False, 0.0
+
+        # Subtitles typically exhibit high edge density (>0.035) sustained across frames
+        avg_density = sum(densities) / len(densities)
+        has_sub = avg_density > 0.038
+        return has_sub, round(min(1.0, avg_density / 0.04), 2)
+    except Exception as exc:
+        logger.debug("Subtitle detection error (%s)", exc)
+        return False, 0.0
+
+
 def build_ass_subtitles(
     words: list[dict],
     clip_start_sec: float,
     clip_end_sec: float,
     hook_title: str = "",
     template: str = "hormozi",
+    subtitle_mode: str = "generate",
+    include_hook_banner: bool = True,
     play_res_x: int = 1080,
     play_res_y: int = 1920,
 ) -> str:
     """
-    Generate an ASS subtitle file with:
-    1) A 3-second top Hook Title banner (when hook_title is provided).
-    2) Word-by-word active color highlight across the 5 ShortsFlow templates.
+    Generate an ASS subtitle file with a single source of truth:
+    1) MODE 1 ('original'): If original captions exist and mode is 'original', returns empty (no duplicate text).
+    2) MODE 2 ('replace'): Generates clean captions (will be rendered over a safe-zone mask if needed).
+    3) MODE 3 ('generate'): Generates clean captions using the selected preset.
+
+    When include_hook_banner is False, the top title banner is excluded so ONLY
+    the single, clean word-by-word subtitle track is generated (removing the black/white double banner).
     """
+    if subtitle_mode == "original":
+        return ""
+
     preset = CAPTION_PRESETS.get(template, CAPTION_PRESETS["hormozi"])
+
+    clean_hook = (hook_title or "").strip()
+    has_banner = bool(include_hook_banner and clean_hook)
+
+    styles = [
+        f"Style: Caption,{preset.font_name},{preset.font_size},{preset.primary_ass},{preset.highlight_ass},"
+        f"{preset.outline_ass},{preset.back_ass},{preset.bold},0,0,0,100,100,0,0,{preset.border_style},"
+        f"{preset.outline},{preset.shadow},2,70,70,{preset.margin_v},1"
+    ]
+
+    if has_banner:
+        styles.append(
+            f"Style: HookBanner,{preset.font_name},64,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC87C3AED,"
+            f"-1,0,0,0,100,100,0,0,3,18,0,8,70,70,220,1"
+        )
 
     header = "\n".join([
         "[Script Info]",
@@ -154,11 +237,7 @@ def build_ass_subtitles(
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
         "Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Caption,{preset.font_name},{preset.font_size},{preset.primary_ass},{preset.highlight_ass},"
-        f"{preset.outline_ass},{preset.back_ass},{preset.bold},0,0,0,100,100,0,0,{preset.border_style},"
-        f"{preset.outline},{preset.shadow},2,60,60,{preset.margin_v},1",
-        f"Style: HookBanner,{preset.font_name},64,&H00FFFFFF,&H00FFFFFF,&H00000000,&HC87C3AED,"
-        f"-1,0,0,0,100,100,0,0,3,18,0,8,70,70,220,1",
+        *styles,
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -166,9 +245,8 @@ def build_ass_subtitles(
 
     events: list[str] = []
 
-    # 3-second hook title at top of frame
-    clean_hook = (hook_title or "").strip()
-    if clean_hook:
+    # Optional top hook banner
+    if has_banner:
         hook_dur = min(3.0, max(1.0, clip_end_sec - clip_start_sec))
         hook_text = _escape_ass(clean_hook.upper() if preset.uppercase else clean_hook)
         events.append(

@@ -595,7 +595,11 @@ const ClipCard: React.FC<{
     setBusy(true);
     try {
       if (dirty) await saveMeta();
-      const updated = await rerenderClip(clip.id);
+      const updated = await rerenderClip(clip.id, {
+        caption_template: template,
+        hook_title: hookTitle,
+        include_hook_banner: false,
+      });
       setRenderVer((v) => v + 1);
       onChanged(updated);
     } finally {

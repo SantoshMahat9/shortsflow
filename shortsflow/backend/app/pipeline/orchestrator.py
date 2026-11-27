@@ -62,21 +62,41 @@ def rerender_clip_with_template(
     settings: Settings,
     clip: Clip,
     job: Job,
+    reframe_mode: str = "single",
+    subtitle_mode: str = "generate",
+    include_hook_banner: bool = False,
+    manual_center_x: float = 0.5,
 ) -> Clip:
-    """Re-render a single clip (e.g., after switching caption template or editing hook title)."""
+    """Re-render a single clip with scene-aware smart reframing and single clean subtitle track."""
     if not job.video_path:
         raise ValueError("Source video is missing.")
-    src_video = settings.storage_root / job.video_path
+    src_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+    if not src_video.exists():
+        cand = Path("shortsflow") / "storage" / job.video_path
+        if cand.exists():
+            src_video = cand.resolve()
     src_w = job.width or 1920
     src_h = job.height or 1080
-    centers = detect_smoothed_crop_path(src_video, clip.start_sec, clip.end_sec)
-    crop_filter = build_ffmpeg_crop_filter(src_w, src_h, centers)
+    centers = detect_smoothed_crop_path(
+        video_path=src_video,
+        start_sec=clip.start_sec,
+        end_sec=clip.end_sec,
+        sample_interval_sec=1.0,
+    )
+    crop_filter = build_ffmpeg_crop_filter(
+        src_w=src_w,
+        src_h=src_h,
+        smoothed_centers=centers,
+        reframe_mode=reframe_mode,
+    )
     ass_text = build_ass_subtitles(
         words=list(clip.words or []),
         clip_start_sec=clip.start_sec,
         clip_end_sec=clip.end_sec,
         hook_title=clip.hook_title,
         template=clip.caption_template,
+        subtitle_mode=subtitle_mode,
+        include_hook_banner=include_hook_banner,
     )
     rel_mp4 = f"clips/{job.id}/{clip.id}.mp4"
     rel_jpg = f"clips/{job.id}/{clip.id}.jpg"
@@ -90,6 +110,7 @@ def rerender_clip_with_template(
         thumb_jpg=settings.storage_root / rel_jpg,
         work_dir=settings.storage_root / "work" / job.id,
         clip_id=clip.id,
+        subtitle_mode=subtitle_mode,
     )
     clip.video_path = rel_mp4
     clip.thumbnail_path = rel_jpg if out_jpg else None
