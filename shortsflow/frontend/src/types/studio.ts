@@ -76,6 +76,8 @@ export interface ClipData {
   rewatchLabel: string;
   duration: number;
   initialPlayhead: number;
+  videoUrl?: string | null;
+  thumbnailUrl?: string | null;
   speakerImage: string;
   secondarySpeakerImage: string;
   presetName: string;

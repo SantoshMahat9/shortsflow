@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Crop,
@@ -76,7 +76,34 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
   const [isFullscreenModal, setIsFullscreenModal] = useState(false);
   const [manualCropPos, setManualCropPos] = useState({ x: 24, y: 18 });
   const frameRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const draggingCrop = useRef(false);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (isPlaying) {
+      if (v.paused) v.play().catch(() => {});
+    } else {
+      if (!v.paused) v.pause();
+    }
+  }, [isPlaying]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    v.volume = volume;
+    v.playbackRate = playbackSpeed;
+    v.loop = isLooping;
+  }, [volume, playbackSpeed, isLooping]);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (Math.abs(v.currentTime - playhead) > 0.35) {
+      v.currentTime = playhead;
+    }
+  }, [playhead]);
 
   const allWords = useMemo(
     () => clip.segments.flatMap((s) => s.words),
@@ -172,6 +199,16 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
               B-ROLL · {activeBroll.label}
             </div>
           </div>
+        ) : clip.videoUrl ? (
+          <video
+            ref={videoRef}
+            src={clip.videoUrl}
+            poster={clip.thumbnailUrl || clip.speakerImage}
+            playsInline
+            preload="auto"
+            muted={volume === 0}
+            className="w-full h-full object-cover"
+          />
         ) : clip.reframeMode === 'split' ? (
           <div className="w-full h-full grid grid-rows-2 gap-0.5 bg-black">
             <img
@@ -190,7 +227,7 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
         ) : (
           <img
             src={clip.speakerImage}
-            alt="Tech podcast speaker in moody violet and amber studio"
+            alt="Speaker preview"
             referrerPolicy="no-referrer"
             className={`w-full h-full object-cover transition-transform duration-300 ${
               isPlaying ? 'scale-[1.03]' : 'scale-100'

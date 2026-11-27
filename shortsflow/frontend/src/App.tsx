@@ -5,6 +5,7 @@ import {
   getAutomationSettings,
   getHealth,
   listJobs,
+  mediaUrl,
   uploadVideoJob,
 } from './api';
 import { AutopilotView } from './components/AutopilotView';
@@ -132,9 +133,18 @@ export default function App() {
   const handleOpenClipInInspector = (clip: ClipRecord) => {
     const duration = Math.max(8, Math.round(clip.end_sec - clip.start_sec));
     const convertedId = `studio-${clip.id}`;
+    const videoUrl = clip.video_path ? mediaUrl(clip.video_path) : null;
+    const thumbUrl = clip.thumbnail_path ? mediaUrl(clip.thumbnail_path) : STUDIO_IMAGES.mainSpeaker;
 
     const existing = studioClips.find((c) => c.id === convertedId);
     if (existing) {
+      setStudioClips((prev) =>
+        prev.map((c) =>
+          c.id === convertedId
+            ? { ...c, videoUrl, thumbnailUrl: thumbUrl, speakerImage: thumbUrl }
+            : c
+        )
+      );
       setActiveClipId(convertedId);
       setActiveTab('inspector');
       showToast(`Loaded "${clip.title}" into Timeline Inspector`);
@@ -160,8 +170,10 @@ export default function App() {
       rewatchLabel: 'High Loop',
       duration,
       initialPlayhead: 0,
-      speakerImage: STUDIO_IMAGES.mainSpeaker,
-      secondarySpeakerImage: STUDIO_IMAGES.coHostSpeaker,
+      videoUrl,
+      thumbnailUrl: thumbUrl,
+      speakerImage: thumbUrl,
+      secondarySpeakerImage: thumbUrl,
       presetName:
         clip.caption_template === 'hormozi'
           ? 'Hormozi Pop'
