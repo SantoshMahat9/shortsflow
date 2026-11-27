@@ -7,6 +7,7 @@ import {
   ReframeMode,
   TextCaseMode,
 } from '../../types/studio';
+import { calculateClipDiagnostics } from '../../utils/diagnosticsEngine';
 
 interface DiagnosticsPanelProps {
   clip: ClipData;
@@ -33,9 +34,11 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
 }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
-  // Build smooth SVG points from retentionCurve
+  const diag = useMemo(() => calculateClipDiagnostics(clip), [clip]);
+
+  // Build smooth SVG points from calculated retentionCurve
   const curveSvg = useMemo(() => {
-    const pts = clip.retentionCurve;
+    const pts = diag.retentionCurve;
     const width = 200;
     const height = 40;
     const step = width / Math.max(1, pts.length - 1);
@@ -55,7 +58,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     const activeCoord = hoverIdx !== null ? coords[hoverIdx] : coords[markerIdx];
 
     return { coords, linePath, areaPath, activeCoord };
-  }, [clip.retentionCurve, clip.duration, playhead, hoverIdx]);
+  }, [diag.retentionCurve, clip.duration, playhead, hoverIdx]);
 
   return (
     <section
@@ -72,11 +75,11 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
             </h3>
           </div>
           <span className="font-mono text-[13px] font-bold text-[#4edea3] tabular-nums">
-            {clip.hookDiagnosticsScore} / 100
+            {diag.hookScore} / 100
           </span>
         </div>
 
-        <p className="text-[12px] leading-relaxed text-[#ccc3d8]">{clip.hookSummary}</p>
+        <p className="text-[12px] leading-relaxed text-[#ccc3d8]">{diag.hookSummary}</p>
 
         {/* Predicted Retention Sparkline */}
         <div className="flex flex-col gap-1.5 pt-1">
@@ -87,7 +90,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
                 ? `${curveSvg.coords[hoverIdx].val}% at ${Math.round(
                     (hoverIdx / (curveSvg.coords.length - 1)) * clip.duration
                   )}s`
-                : clip.retentionDeltaLabel}
+                : diag.retentionDeltaLabel}
             </span>
           </div>
 
@@ -143,18 +146,18 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
           <div className="p-2.5 rounded-lg bg-[#0e0e10] flex flex-col gap-0.5">
             <span className="font-mono text-[10px] text-[#958da1]">PACING SPEED</span>
             <span className="font-[var(--font-display)] text-[14px] text-[#e5e1e4] font-semibold tabular-nums">
-              {clip.pacingWpm} WPM{' '}
+              {diag.pacingWpm} WPM{' '}
               <span className="text-[#4edea3] text-[11px] font-normal">
-                ({clip.pacingLabel})
+                ({diag.pacingLabel})
               </span>
             </span>
           </div>
           <div className="p-2.5 rounded-lg bg-[#0e0e10] flex flex-col gap-0.5">
             <span className="font-mono text-[10px] text-[#958da1]">REWATCH FACTOR</span>
             <span className="font-[var(--font-display)] text-[14px] text-[#e5e1e4] font-semibold tabular-nums">
-              {clip.rewatchLabel}{' '}
+              {diag.rewatchLabel}{' '}
               <span className="text-[#d2bbff] text-[11px] font-normal">
-                ({clip.rewatchScore.toFixed(1)} / 10)
+                ({diag.rewatchScore.toFixed(1)} / 10)
               </span>
             </span>
           </div>

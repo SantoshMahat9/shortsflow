@@ -20,8 +20,10 @@ from sse_starlette.sse import EventSourceResponse
 from app.config import Settings, get_settings
 from app.database import SessionLocal, get_db, init_db
 from app.models import AutopilotRun, Clip, Job, TranscriptCache, YouTubeToken
-from app.pipeline.captions import CAPTION_PRESETS
+from app.pipeline.captions import CAPTION_PRESETS, build_ass_subtitles
+from app.pipeline.crop import build_ffmpeg_crop_filter, detect_smoothed_crop_path
 from app.pipeline.orchestrator import rerender_clip_with_template, run_job_pipeline
+from app.pipeline.render import render_studio_clip
 from app.schemas import (
     AutomationSettingsOut,
     AutomationSettingsUpdate,
@@ -35,10 +37,16 @@ from app.schemas import (
     MomentSearchHit,
     MomentSearchRequest,
     MomentSearchResponse,
+    SaveEditorStateRequest,
     ScheduleClipRequest,
+    SilenceDetectResponse,
+    SilenceInterval,
+    StudioExportRequest,
+    StudioExportResponse,
 )
 from app.services.autopilot import scan_watch_folder
 from app.services.search import search_transcript_moments
+from app.services.silence import detect_silence_intervals
 from app.services.youtube import (
     build_oauth_flow,
     count_posts_on_date,
@@ -306,6 +314,182 @@ def rerender_clip(
         manual_center_x=p.manual_center_x,
     )
     return ClipOut.model_validate(updated)
+
+
+@app.get("/api/clips/{clip_id}", response_model=ClipOut)
+def get_clip(clip_id: str, db: Session = Depends(get_db)) -> ClipOut:
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    return ClipOut.model_validate(clip)
+
+
+@app.put("/api/clips/{clip_id}/editor-state", response_model=ClipOut)
+def save_clip_editor_state(
+    clip_id: str,
+    payload: SaveEditorStateRequest,
+    db: Session = Depends(get_db),
+) -> ClipOut:
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    clip.editor_state = payload.editor_state
+    if payload.words is not None:
+        clip.words = payload.words
+    if payload.trim_start is not None:
+        clip.start_sec = max(0.0, float(payload.trim_start))
+    if payload.trim_end is not None:
+        clip.end_sec = max(clip.start_sec + 0.5, float(payload.trim_end))
+    if payload.hook_title is not None:
+        clip.hook_title = payload.hook_title
+    if payload.title is not None:
+        clip.title = payload.title
+    db.commit()
+    db.refresh(clip)
+    return ClipOut.model_validate(clip)
+
+
+@app.post("/api/clips/{clip_id}/detect-silence", response_model=SilenceDetectResponse)
+def detect_clip_silence(
+    clip_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> SilenceDetectResponse:
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    job = db.get(Job, clip.job_id)
+    if not job or not job.video_path:
+        raise HTTPException(status_code=404, detail="Job or video not found")
+
+    src_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+    if not src_video.exists():
+        alt = Path("shortsflow") / "storage" / job.video_path
+        if alt.exists():
+            src_video = alt.resolve()
+
+    intervals, total_sec = detect_silence_intervals(
+        video_or_audio_path=src_video,
+        start_sec=clip.start_sec,
+        duration=max(0.5, clip.end_sec - clip.start_sec),
+    )
+    return SilenceDetectResponse(
+        silence_intervals=[SilenceInterval(**i) for i in intervals],
+        total_silence_sec=total_sec,
+    )
+
+
+@app.post("/api/clips/{clip_id}/export-studio", response_model=StudioExportResponse)
+def export_studio_clip(
+    clip_id: str,
+    payload: StudioExportRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> StudioExportResponse:
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    job = db.get(Job, clip.job_id)
+    if not job or not job.video_path:
+        raise HTTPException(status_code=404, detail="Job or source video not found")
+
+    src_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+    if not src_video.exists():
+        alt = Path("shortsflow") / "storage" / job.video_path
+        if alt.exists():
+            src_video = alt.resolve()
+
+    src_w = job.width or 1920
+    src_h = job.height or 1080
+
+    centers = detect_smoothed_crop_path(
+        video_path=src_video,
+        start_sec=clip.start_sec,
+        end_sec=clip.end_sec,
+        sample_interval_sec=1.0,
+    )
+    crop_filter = build_ffmpeg_crop_filter(
+        src_w=src_w,
+        src_h=src_h,
+        smoothed_centers=centers,
+        reframe_mode=payload.reframe_mode,
+    )
+
+    words_to_use = payload.words if payload.words is not None else list(clip.words or [])
+    ass_text = ""
+    if payload.burn_captions:
+        ass_text = build_ass_subtitles(
+            words=words_to_use,
+            clip_start_sec=clip.start_sec,
+            clip_end_sec=clip.end_sec,
+            hook_title=clip.hook_title,
+            template=payload.caption_preset,
+            subtitle_mode=payload.subtitle_mode,
+            include_hook_banner=False,
+        )
+
+    out_name = f"{clip.id}_studio_{payload.resolution}_{payload.fps}fps.mp4"
+    rel_mp4 = f"clips/{job.id}/{out_name}"
+    rel_jpg = f"clips/{job.id}/{clip.id}_studio.jpg"
+    abs_mp4 = settings.storage_root / rel_mp4
+    abs_jpg = settings.storage_root / rel_jpg
+
+    out_file, thumb_file, meta = render_studio_clip(
+        source_video=src_video,
+        clip_start_sec=clip.start_sec,
+        clip_end_sec=clip.end_sec,
+        trim_start=payload.trim_start,
+        trim_end=payload.trim_end,
+        crop_filter=crop_filter,
+        ass_content=ass_text,
+        output_mp4=abs_mp4,
+        thumb_jpg=abs_jpg,
+        work_dir=settings.storage_root / "work" / job.id,
+        clip_id=clip.id,
+        resolution=payload.resolution,
+        aspect_ratio=payload.aspect_ratio,
+        fps=payload.fps,
+        burn_captions=payload.burn_captions,
+        broll_items=payload.broll_items,
+        sfx_markers=payload.sfx_markers,
+    )
+
+    clip.video_path = rel_mp4
+    if thumb_file:
+        clip.thumbnail_path = rel_jpg
+    clip.status = "READY"
+    db.commit()
+
+    return StudioExportResponse(
+        status="COMPLETED",
+        video_url=f"/api/media/{rel_mp4}",
+        thumbnail_url=f"/api/media/{rel_jpg}" if thumb_file else None,
+        width=meta.get("width", 1080),
+        height=meta.get("height", 1920),
+        fps=payload.fps,
+        duration=meta.get("duration", 0.0),
+        size_bytes=meta.get("size", abs_mp4.stat().st_size),
+    )
+
+
+@app.post("/api/upload-broll")
+async def upload_broll_file(
+    file: UploadFile = File(...),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    broll_dir = settings.storage_root / "broll"
+    broll_dir.mkdir(parents=True, exist_ok=True)
+    ext = Path(file.filename or "").suffix.lower() or ".jpg"
+    filename = f"{uuid.uuid4().hex[:12]}{ext}"
+    target = broll_dir / filename
+    with open(target, "wb") as f:
+        while chunk := await file.read(1024 * 1024):
+            f.write(chunk)
+    return {
+        "media_url": f"/api/media/broll/{filename}",
+        "label": file.filename or "Uploaded B-Roll",
+        "size": target.stat().st_size,
+    }
 
 
 @app.delete("/api/clips/{clip_id}")

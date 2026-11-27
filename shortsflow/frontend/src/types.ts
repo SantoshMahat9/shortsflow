@@ -15,6 +15,8 @@ export interface ClipRecord {
   hashtags: string[];
   reason: string;
   caption_template: CaptionTemplateId;
+  words?: Array<{ id?: string; word?: string; text?: string; start: number; end: number; isFiller?: boolean; highlight?: string | null; isHookWord?: boolean; emoji?: string }>;
+  editor_state?: Record<string, unknown> | null;
   status: 'PENDING' | 'RENDERING' | 'READY' | 'APPROVED' | 'FAILED';
   approved: boolean;
   video_path: string | null;

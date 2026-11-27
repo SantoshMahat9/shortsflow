@@ -139,6 +139,108 @@ export async function deleteClip(clipId: string): Promise<void> {
   if (!res.ok) throw new Error('Failed to delete clip');
 }
 
+export async function getClip(clipId: string): Promise<ClipRecord> {
+  const res = await fetch(`${API_BASE}/api/clips/${clipId}`);
+  if (!res.ok) throw new Error('Failed to load clip');
+  return res.json();
+}
+
+export async function saveClipEditorState(
+  clipId: string,
+  payload: {
+    editor_state: Record<string, unknown>;
+    words?: unknown[];
+    trim_start?: number;
+    trim_end?: number;
+    hook_title?: string;
+    title?: string;
+  }
+): Promise<ClipRecord> {
+  const res = await fetch(`${API_BASE}/api/clips/${clipId}/editor-state`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Failed to save editor state' }));
+    throw new Error(err.detail || 'Failed to save editor state');
+  }
+  return res.json();
+}
+
+export interface SilenceInterval {
+  start: number;
+  end: number;
+  duration: number;
+}
+
+export async function detectSilence(
+  clipId: string
+): Promise<{ silence_intervals: SilenceInterval[]; total_silence_sec: number }> {
+  const res = await fetch(`${API_BASE}/api/clips/${clipId}/detect-silence`, { method: 'POST' });
+  if (!res.ok) throw new Error('Silence detection failed');
+  return res.json();
+}
+
+export interface StudioExportOptions {
+  resolution?: '1080p' | '4K';
+  fps?: number;
+  aspect_ratio?: '9:16' | '1:1' | '16:9';
+  trim_start?: number;
+  trim_end?: number;
+  reframe_mode?: 'auto-follow' | 'split' | 'manual';
+  manual_center_x?: number;
+  caption_preset?: CaptionTemplateId;
+  burn_captions?: boolean;
+  subtitle_mode?: 'original' | 'replace' | 'generate';
+  typeface?: string;
+  text_case?: string;
+  keyword_highlight?: string;
+  words?: unknown[];
+  broll_items?: unknown[];
+  sfx_markers?: unknown[];
+  broll?: unknown[];
+  sfx?: unknown[];
+}
+
+export interface StudioExportResult {
+  status: string;
+  video_url: string;
+  thumbnail_url: string | null;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  size_bytes: number;
+}
+
+export async function exportStudioClip(
+  clipId: string,
+  options: StudioExportOptions
+): Promise<StudioExportResult> {
+  const res = await fetch(`${API_BASE}/api/clips/${clipId}/export-studio`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'Studio export failed' }));
+    throw new Error(err.detail || 'Studio export failed');
+  }
+  return res.json();
+}
+
+export async function uploadBrollFile(file: File): Promise<{ media_url: string; label: string; size: number }> {
+  const form = new FormData();
+  form.append('file', file);
+  const res = await fetch(`${API_BASE}/api/upload-broll`, { method: 'POST', body: form });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: 'B-Roll upload failed' }));
+    throw new Error(err.detail || 'B-Roll upload failed');
+  }
+  return res.json();
+}
+
 // === Step 3: YouTube OAuth & Schedule ===
 
 export async function getAutomationSettings(): Promise<AutomationSettings> {

@@ -40,6 +40,27 @@ import type {
 } from './types/studio';
 
 function generateWordsForClip(clip: ClipRecord): TranscriptWord[] {
+  if (clip.words && clip.words.length > 0) {
+    const baseOffset = clip.start_sec || 0;
+    const fillerSet = new Set(['um', 'uh', 'like', 'you know', 'basically', 'actually']);
+    return clip.words.map((w, i) => {
+      const start = Math.max(0, +(w.start - baseOffset).toFixed(2));
+      const end = Math.max(start + 0.1, +(w.end - baseOffset).toFixed(2));
+      const cleanText = (w.word || '').trim();
+      const lower = cleanText.toLowerCase().replace(/[^a-z]/g, '');
+      const isFiller = fillerSet.has(lower);
+      return {
+        id: `w-${clip.id}-${i}`,
+        text: cleanText,
+        start,
+        end,
+        isHookWord: start <= 3.2,
+        highlight: (i === 0 || i % 5 === 0) ? 'yellow' : null,
+        isFiller,
+      };
+    });
+  }
+
   const sentence = `${clip.hook_title || 'Watch this moment'} ${clip.title || ''} ${clip.reason || 'High engagement reaction'}`.trim();
   const rawWords = sentence.split(/\s+/).filter(Boolean);
   const duration = Math.max(8, clip.end_sec - clip.start_sec);
@@ -153,6 +174,8 @@ export default function App() {
 
     const words = generateWordsForClip(clip);
 
+    const savedState = (clip.editor_state || {}) as any;
+
     const newStudioClip: ClipData = {
       id: convertedId,
       projectId: clip.job_id,
@@ -184,17 +207,17 @@ export default function App() {
               : clip.caption_template === 'box'
                 ? 'Minimal Box'
                 : 'Clean Subtitles',
-      typeface: brandKit.defaultTypeface || 'Montserrat Black',
-      textCase: brandKit.defaultTextCase || 'uppercase',
-      keywordHighlight: brandKit.primaryAccent || 'yellow',
-      autoInsertEmojis: brandKit.autoEmojis ?? true,
+      typeface: savedState.typeface || brandKit.defaultTypeface || 'Montserrat Black',
+      textCase: savedState.text_case || brandKit.defaultTextCase || 'uppercase',
+      keywordHighlight: savedState.keyword_highlight || brandKit.primaryAccent || 'yellow',
+      autoInsertEmojis: savedState.auto_insert_emojis ?? (brandKit.autoEmojis ?? true),
       hudMode: 'clean',
-      reframeMode: 'auto-follow',
-      aspectRatio: '9:16',
-      trimStart: 0,
-      trimEnd: duration,
+      reframeMode: savedState.reframe_mode || 'auto-follow',
+      aspectRatio: savedState.aspect_ratio || '9:16',
+      trimStart: savedState.trim_start ?? 0,
+      trimEnd: savedState.trim_end ?? duration,
       splitPoints: [],
-      segments: [
+      segments: savedState.segments || [
         {
           id: `seg-${clip.id}-1`,
           label: 'Hook Opening',
@@ -214,7 +237,7 @@ export default function App() {
           words: words.slice(8),
         },
       ],
-      brollItems: [
+      brollItems: savedState.broll_items || [
         {
           id: `broll-${clip.id}-1`,
           label: 'B-Roll Cutaway',
@@ -224,11 +247,11 @@ export default function App() {
           imageUrl: STUDIO_IMAGES.brollServer,
         },
       ],
-      sfxMarkers: [
+      sfxMarkers: savedState.sfx_markers || [
         { id: `sfx-${clip.id}-1`, label: 'Whoosh Hit', time: 0.5, type: 'whoosh' },
         { id: `sfx-${clip.id}-2`, label: 'Bass Boom', time: Math.min(duration - 1, 3.5), type: 'boom' },
       ],
-      speechChunks: [
+      speechChunks: savedState.speech_chunks || [
         {
           id: `chunk-${clip.id}-1`,
           text: clip.hook_title || 'Watch this moment unfold',

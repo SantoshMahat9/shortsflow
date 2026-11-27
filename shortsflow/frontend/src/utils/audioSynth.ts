@@ -14,7 +14,7 @@ function getAudioContext(): AudioContext | null {
   return audioCtx;
 }
 
-export function playSfxPreview(type: 'whoosh' | 'boom' | 'rise' | 'tick', volume = 0.6): void {
+export function playSfxPreview(type: 'whoosh' | 'boom' | 'rise' | 'tick' | 'pop', volume = 0.6): void {
   const ctx = getAudioContext();
   if (!ctx || volume <= 0.01) return;
 
@@ -66,6 +66,18 @@ export function playSfxPreview(type: 'whoosh' | 'boom' | 'rise' | 'tick', volume
     gain.connect(masterGain);
     osc.start(now);
     osc.stop(now + 0.27);
+  } else if (type === 'pop') {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(750, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.08);
+    gain.gain.setValueAtTime(0.4, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+    osc.connect(gain);
+    gain.connect(masterGain);
+    osc.start(now);
+    osc.stop(now + 0.1);
   } else {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();

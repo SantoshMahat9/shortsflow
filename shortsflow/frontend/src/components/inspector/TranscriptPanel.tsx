@@ -1,5 +1,9 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  ChevronDown,
+  ChevronUp,
+  Edit2,
+  Check,
   Flame,
   Layers,
   Palette,
@@ -7,6 +11,7 @@ import {
   Search,
   Subtitles,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
 import {
@@ -24,6 +29,7 @@ interface TranscriptPanelProps {
   onSearchChange: (q: string) => void;
   selectedWordId: string | null;
   onSelectWord: (word: TranscriptWord) => void;
+  onUpdateWordText?: (wordId: string, newText: string) => void;
   onRemoveFillers: () => void;
   onAutoHighlight: () => void;
   onChangeWordHighlight: (wordId: string, color: HighlightColor) => void;
@@ -46,21 +52,29 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onSearchChange,
   selectedWordId,
   onSelectWord,
+  onUpdateWordText,
   onRemoveFillers,
   onAutoHighlight,
   onChangeWordHighlight,
   onInjectSfxAtWord,
   onInjectBrollAtWord,
 }) => {
+  const [editingWordId, setEditingWordId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [searchMatchIndex, setSearchMatchIndex] = useState(0);
+  const [showFillerReview, setShowFillerReview] = useState(false);
+
   const allWords = useMemo(
     () => clip.segments.flatMap((s) => s.words),
     [clip.segments]
   );
 
-  const fillerCount = useMemo(
-    () => allWords.filter((w) => w.isFiller).length,
+  const fillerWords = useMemo(
+    () => allWords.filter((w) => w.isFiller),
     [allWords]
   );
+
+  const fillerCount = fillerWords.length;
 
   const selectedWord = useMemo(() => {
     if (selectedWordId) {
@@ -76,6 +90,37 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   }, [selectedWordId, allWords, playhead]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const matchingWords = useMemo(() => {
+    if (!normalizedQuery) return [];
+    return allWords.filter((w) => w.text.toLowerCase().includes(normalizedQuery));
+  }, [allWords, normalizedQuery]);
+
+  const handleNextSearchMatch = () => {
+    if (matchingWords.length === 0) return;
+    const nextIdx = (searchMatchIndex + 1) % matchingWords.length;
+    setSearchMatchIndex(nextIdx);
+    onSelectWord(matchingWords[nextIdx]);
+  };
+
+  const handlePrevSearchMatch = () => {
+    if (matchingWords.length === 0) return;
+    const prevIdx = (searchMatchIndex - 1 + matchingWords.length) % matchingWords.length;
+    setSearchMatchIndex(prevIdx);
+    onSelectWord(matchingWords[prevIdx]);
+  };
+
+  const handleStartEdit = (word: TranscriptWord) => {
+    setEditingWordId(word.id);
+    setEditingText(word.text);
+  };
+
+  const handleSaveEdit = (wordId: string) => {
+    if (editingText.trim() && onUpdateWordText) {
+      onUpdateWordText(wordId, editingText.trim());
+    }
+    setEditingWordId(null);
+  };
 
   const isSegmentActive = (seg: TranscriptSegment) =>
     playhead >= seg.start && playhead <= seg.end;
@@ -98,26 +143,71 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         </span>
       </div>
 
-      {/* Search & Word Count */}
-      <div className="relative flex items-center">
-        <Search className="w-4 h-4 absolute left-2.5 text-[#958da1] pointer-events-none" />
-        <input
-          type="text"
-          value={searchQuery}
-          onChange={(e) => onSearchChange(e.target.value)}
-          placeholder="Search transcript, hooks, fillers..."
-          className="w-full pl-8 pr-20 py-1.5 rounded-lg bg-[#201f22] text-[#e5e1e4] placeholder:text-[#958da1] text-[12px] focus:outline-none focus:ring-1 focus:ring-[#d2bbff] focus:bg-[#2a2a2c] transition-all"
-        />
-        <span className="absolute right-2 px-1.5 py-0.5 rounded bg-[#353437] text-[#958da1] font-mono text-[10px] tabular-nums">
-          {allWords.length} words
-        </span>
+      {/* Search & Word Count with Nav */}
+      <div className="flex flex-col gap-1.5">
+        <div className="relative flex items-center">
+          <Search className="w-4 h-4 absolute left-2.5 text-[#958da1] pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => {
+              onSearchChange(e.target.value);
+              setSearchMatchIndex(0);
+            }}
+            placeholder="Search transcript, hooks, fillers..."
+            className="w-full pl-8 pr-20 py-1.5 rounded-lg bg-[#201f22] text-[#e5e1e4] placeholder:text-[#958da1] text-[12px] focus:outline-none focus:ring-1 focus:ring-[#d2bbff] focus:bg-[#2a2a2c] transition-all"
+          />
+          {normalizedQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchChange('')}
+              className="absolute right-14 text-[#958da1] hover:text-[#e5e1e4] p-0.5"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <span className="absolute right-2 px-1.5 py-0.5 rounded bg-[#353437] text-[#958da1] font-mono text-[10px] tabular-nums">
+            {allWords.length} words
+          </span>
+        </div>
+
+        {/* Search match navigation strip */}
+        {normalizedQuery && (
+          <div className="flex items-center justify-between px-1 text-[11px] font-mono text-[#ccc3d8]">
+            <span>
+              {matchingWords.length > 0
+                ? `${searchMatchIndex + 1} of ${matchingWords.length} matches`
+                : 'No matches found'}
+            </span>
+            {matchingWords.length > 0 && (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handlePrevSearchMatch}
+                  className="p-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#d2bbff]"
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextSearchMatch}
+                  className="p-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#d2bbff]"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Quick Action Tools */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
         <button
           type="button"
-          onClick={onRemoveFillers}
+          onClick={() => {
+            if (fillerCount > 0) setShowFillerReview(!showFillerReview);
+          }}
           disabled={fillerCount === 0}
           className={`px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] font-mono text-[11px] whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-colors ${
             fillerCount === 0
@@ -127,7 +217,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         >
           <Scissors className="w-3 h-3 text-[#4edea3]" />
           <span>
-            {fillerCount > 0 ? `Remove ${fillerCount} Fillers` : 'Fillers Clean'}
+            {fillerCount > 0 ? `Review ${fillerCount} Fillers` : 'Fillers Clean'}
           </span>
         </button>
 
@@ -140,6 +230,45 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           <span>Auto-Highlight</span>
         </button>
       </div>
+
+      {/* Filler Review Popover */}
+      {showFillerReview && fillerCount > 0 && (
+        <div className="p-3 rounded-xl bg-[#201f22] border border-[#ffb4ab]/30 flex flex-col gap-2 animate-fade-in">
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[#ffb4ab] font-medium">
+              Detected {fillerCount} filler word{fillerCount > 1 ? 's' : ''}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowFillerReview(false)}
+              className="text-[#958da1] hover:text-[#e5e1e4]"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto">
+            {fillerWords.map((fw) => (
+              <span
+                key={fw.id}
+                onClick={() => onSelectWord(fw)}
+                className="px-1.5 py-0.5 rounded text-[11px] font-mono bg-[#93000a]/30 text-[#ffb4ab] cursor-pointer hover:bg-[#93000a]/50"
+              >
+                "{fw.text}" [{formatTimecode(fw.start)}]
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              onRemoveFillers();
+              setShowFillerReview(false);
+            }}
+            className="w-full py-1 rounded bg-[#93000a] hover:bg-[#a8000b] text-[#ffdad6] text-[11px] font-medium transition-colors"
+          >
+            Remove All {fillerCount} Fillers
+          </button>
+        </div>
+      )}
 
       {/* Karaoke Time-coded Word Engine */}
       <div className="flex flex-col gap-3 overflow-y-auto max-h-[580px] pr-1">
@@ -238,12 +367,53 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               {containsSelected && selectedWord && (
                 <div className="mt-3 bg-[#0e0e10]/85 rounded-lg p-2.5 flex flex-col gap-2 ring-1 ring-[#4a4455]/30">
                   <div className="flex items-center justify-between text-[#958da1] font-mono text-[10px] tabular-nums">
-                    <span className="truncate">
-                      WORD: "{selectedWord.text.toLowerCase()}" [{formatTimecode(selectedWord.start)}]
-                    </span>
+                    {editingWordId === selectedWord.id ? (
+                      <div className="flex items-center gap-1 w-full mr-2">
+                        <input
+                          type="text"
+                          value={editingText}
+                          onChange={(e) => setEditingText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveEdit(selectedWord.id);
+                            if (e.key === 'Escape') setEditingWordId(null);
+                          }}
+                          className="px-1.5 py-0.5 rounded bg-[#201f22] text-white text-[11px] font-mono border border-[#d2bbff] flex-1 focus:outline-none"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleSaveEdit(selectedWord.id)}
+                          className="p-1 rounded bg-[#7c3aed] text-white"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingWordId(null)}
+                          className="p-1 rounded bg-[#353437] text-[#958da1]"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="truncate">
+                          WORD: "{selectedWord.text}" [{formatTimecode(selectedWord.start)}]
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleStartEdit(selectedWord)}
+                          title="Edit word spelling"
+                          className="p-0.5 text-[#958da1] hover:text-[#e5e1e4]"
+                        >
+                          <Edit2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+
                     <span className="text-[#4edea3] shrink-0 ml-2">
                       {selectedWord.isHookWord
-                        ? 'Hook Word #1'
+                        ? 'Hook Word'
                         : selectedWord.isFiller
                         ? 'Filler'
                         : 'Selected'}
@@ -257,6 +427,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                           { key: 'yellow', cls: 'bg-amber-400', label: 'Yellow' },
                           { key: 'emerald', cls: 'bg-[#4edea3]', label: 'Emerald' },
                           { key: 'violet', cls: 'bg-[#d2bbff]', label: 'Violet' },
+                          { key: 'cyan', cls: 'bg-cyan-400', label: 'Cyan' },
+                          { key: 'pink', cls: 'bg-pink-400', label: 'Pink' },
                         ] as const
                       ).map((swatch) => (
                         <button

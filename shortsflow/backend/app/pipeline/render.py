@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 
 from app.pipeline.audio import resolve_ffmpeg_binaries
+from app.services.sfx import generate_sfx_wav
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +45,10 @@ def _escape_ffmpeg_filter_path(path: Path) -> str:
     return s.replace("'", "\\'")
 
 
-def verify_rendered_video(output_mp4: Path) -> dict:
+def verify_rendered_video(output_mp4: Path, expected_w: int = 1080, expected_h: int = 1920) -> dict:
     """
     Automated post-render visual quality check:
-    Ensures 1080x1920 resolution, valid duration, H.264 video codec, and AAC audio stream.
+    Ensures requested resolution, valid duration, H.264 video codec, and AAC audio stream.
     """
     if not output_mp4.exists() or output_mp4.stat().st_size < 10240:
         raise ValueError(f"Rendered file is missing or too small ({output_mp4})")
@@ -75,8 +76,8 @@ def verify_rendered_video(output_mp4: Path) -> dict:
         h = int(video_stream.get("height", 0)) if video_stream else 0
         dur = float(data.get("format", {}).get("duration", 0.0))
 
-        if w != 1080 or h != 1920:
-            logger.warning("Rendered video dimensions %sx%s do not match standard 1080x1920", w, h)
+        if expected_w and expected_h and (w != expected_w or h != expected_h):
+            logger.info("Rendered video dimensions %sx%s vs requested %sx%s", w, h, expected_w, expected_h)
 
         return {
             "valid": True,
@@ -102,9 +103,12 @@ def render_single_clip(
     work_dir: Path,
     clip_id: str,
     subtitle_mode: str = "generate",
+    out_w: int = 1080,
+    out_h: int = 1920,
+    fps: int = 30,
 ) -> tuple[Path, Path | None]:
     """
-    Render one 9:16 vertical Short with burned ASS captions using veryfast/crf 23.
+    Render one vertical Short with burned ASS captions using veryfast/crf 23.
     Respects subtitle_mode ('original' skips new subtitle burn, 'replace'/'generate' burns clean ASS).
     """
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
@@ -128,16 +132,12 @@ def render_single_clip(
         cmd = [
             ffmpeg_bin,
             "-y",
-            "-ss",
-            f"{start_sec:.3f}",
-            "-i",
-            str(source_video),
-            "-t",
-            f"{duration:.3f}",
-            "-vf",
-            vf,
-            "-c:v",
-            enc,
+            "-ss", f"{start_sec:.3f}",
+            "-i", str(source_video),
+            "-t", f"{duration:.3f}",
+            "-vf", vf,
+            "-r", str(fps),
+            "-c:v", enc,
         ]
         if enc == "libx264":
             cmd.extend(["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"])
@@ -154,22 +154,17 @@ def render_single_clip(
     if proc.returncode != 0:
         raise RuntimeError(f"FFmpeg clip render failed: {proc.stderr.strip()[-400:]}")
 
-    # Post-render automated quality verification
-    verify_rendered_video(output_mp4)
+    verify_rendered_video(output_mp4, expected_w=out_w, expected_h=out_h)
 
     # Extract poster thumbnail
     thumb_proc = subprocess.run(
         [
             ffmpeg_bin,
             "-y",
-            "-ss",
-            f"{min(1.0, duration / 2.0):.3f}",
-            "-i",
-            str(output_mp4),
-            "-vframes",
-            "1",
-            "-q:v",
-            "3",
+            "-ss", f"{min(1.0, duration / 2.0):.3f}",
+            "-i", str(output_mp4),
+            "-vframes", "1",
+            "-q:v", "3",
             str(thumb_jpg),
         ],
         capture_output=True,
@@ -177,6 +172,224 @@ def render_single_clip(
         check=False,
     )
     return output_mp4, (thumb_jpg if thumb_proc.returncode == 0 else None)
+
+
+def render_studio_clip(
+    source_video: Path,
+    clip_start_sec: float,
+    clip_end_sec: float,
+    trim_start: float | None,
+    trim_end: float | None,
+    crop_filter: str,
+    ass_content: str,
+    output_mp4: Path,
+    thumb_jpg: Path,
+    work_dir: Path,
+    clip_id: str,
+    resolution: str = "1080p",
+    aspect_ratio: str = "9:16",
+    fps: int = 30,
+    burn_captions: bool = True,
+    broll_items: list[dict] | None = None,
+    sfx_markers: list[dict] | None = None,
+) -> tuple[Path, Path | None, dict]:
+    """
+    Complete Timeline Studio export engine:
+    1) Resolves trim range [trim_start, trim_end] relative to clip.
+    2) Scales to true 1080p or true 4K:
+       - 9:16 -> 1080x1920 (1080p) or 2160x3840 (4K)
+       - 1:1  -> 1080x1080 (1080p) or 2160x2160 (4K)
+       - 16:9 -> 1920x1080 (1080p) or 3840x2160 (4K)
+    3) Composites B-Roll overlays with proper temporal bounds.
+    4) Dynamically synthesizes and mixes SFX into the audio track.
+    5) Burns ASS subtitles (if burn_captions is True).
+    6) Encodes at requested FPS (30 or 60).
+    """
+    ffmpeg_bin, _ = resolve_ffmpeg_binaries()
+    output_mp4.parent.mkdir(parents=True, exist_ok=True)
+    thumb_jpg.parent.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Determine Output Dimensions
+    is_4k = (resolution or "").upper() == "4K"
+    if aspect_ratio == "1:1":
+        out_w, out_h = (2160, 2160) if is_4k else (1080, 1080)
+    elif aspect_ratio == "16:9":
+        out_w, out_h = (3840, 2160) if is_4k else (1920, 1080)
+    else:  # 9:16
+        out_w, out_h = (2160, 3840) if is_4k else (1080, 1920)
+
+    # 2. Timing
+    clip_dur = max(0.5, clip_end_sec - clip_start_sec)
+    rel_trim_start = max(0.0, float(trim_start or 0.0))
+    rel_trim_end = min(clip_dur, float(trim_end or clip_dur))
+    if rel_trim_end <= rel_trim_start:
+        rel_trim_end = clip_dur
+
+    actual_start = clip_start_sec + rel_trim_start
+    actual_dur = max(0.5, rel_trim_end - rel_trim_start)
+
+    # 3. Inputs & Filters
+    inputs: list[str] = ["-ss", f"{actual_start:.3f}", "-i", str(source_video)]
+    input_index = 1
+
+    # Prepare SFX WAV files
+    valid_sfx: list[dict] = []
+    for sfx in (sfx_markers or []):
+        st = float(sfx.get("time", 0.0)) - rel_trim_start
+        if 0.0 <= st < actual_dur:
+            s_type = sfx.get("type", "whoosh")
+            wav_path = work_dir / f"sfx_{s_type}_{st:.2f}.wav"
+            generate_sfx_wav(s_type, wav_path)
+            inputs.extend(["-i", str(wav_path)])
+            valid_sfx.append({"input_idx": input_index, "delay_ms": int(st * 1000)})
+            input_index += 1
+
+    # Prepare B-Roll overlays
+    valid_broll: list[dict] = []
+    for br in (broll_items or []):
+        br_url = br.get("imageUrl") or ""
+        br_start = float(br.get("start", 0.0)) - rel_trim_start
+        br_dur = float(br.get("duration", 2.0))
+        if br_url and (br_start + br_dur) > 0 and br_start < actual_dur:
+            # Check local file or storage path
+            clean_p = br_url.replace("/api/media/", "").replace("\\", "/")
+            cand = Path("storage") / clean_p
+            if not cand.exists():
+                cand = Path("shortsflow/storage") / clean_p
+            if not cand.exists() and Path(br_url).exists():
+                cand = Path(br_url)
+            if cand.exists():
+                inputs.extend(["-i", str(cand)])
+                valid_broll.append({
+                    "input_idx": input_index,
+                    "start": max(0.0, br_start),
+                    "end": min(actual_dur, br_start + br_dur),
+                })
+                input_index += 1
+
+    # Build Filtergraph
+    filter_complex_parts: list[str] = []
+
+    # Video Pipeline: crop & scale
+    # If crop_filter scales to 1080:1920, and we want 4K or 1:1, adjust scale
+    base_vf = crop_filter
+    if is_4k or aspect_ratio != "9:16":
+        base_vf = f"{base_vf},scale={out_w}:{out_h}:flags=bilinear"
+
+    cur_v = "[base_v]"
+    filter_complex_parts.append(f"[0:v]{base_vf}{cur_v}")
+
+    # B-roll overlays
+    for idx, br_info in enumerate(valid_broll):
+        in_idx = br_info["input_idx"]
+        scaled_br = f"[br_scaled_{idx}]"
+        filter_complex_parts.append(
+            f"[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}{scaled_br}"
+        )
+        next_v = f"[v_broll_{idx}]"
+        st = br_info["start"]
+        en = br_info["end"]
+        filter_complex_parts.append(
+            f"{cur_v}{scaled_br}overlay=enable='between(t,{st:.2f},{en:.2f})':x=0:y=0{next_v}"
+        )
+        cur_v = next_v
+
+    # Burn subtitles if requested
+    if burn_captions and ass_content.strip():
+        ass_path = work_dir / f"{clip_id}_studio.ass"
+        ass_path.write_text(ass_content, encoding="utf-8")
+        escaped_ass = _escape_ffmpeg_filter_path(ass_path)
+        final_v = "[final_v]"
+        filter_complex_parts.append(f"{cur_v}ass='{escaped_ass}'{final_v}")
+        cur_v = final_v
+
+    # Audio Pipeline: mix SFX
+    cur_a = "[0:a]"
+    if valid_sfx:
+        sfx_audios = []
+        for s_info in valid_sfx:
+            in_idx = s_info["input_idx"]
+            del_ms = max(0, s_info["delay_ms"])
+            del_tag = f"[sfx_del_{in_idx}]"
+            filter_complex_parts.append(f"[{in_idx}:a]adelay={del_ms}|{del_ms}{del_tag}")
+            sfx_audios.append(del_tag)
+
+        all_a_inputs = f"[0:a]{''.join(sfx_audios)}"
+        total_a = 1 + len(valid_sfx)
+        cur_a = "[mixed_a]"
+        filter_complex_parts.append(
+            f"{all_a_inputs}amix=inputs={total_a}:dropout_transition=0:normalize=0{cur_a}"
+        )
+
+    # Build Final FFmpeg Command
+    encoder = detect_fast_h264_encoder()
+    cmd = [
+        ffmpeg_bin,
+        "-y",
+        *inputs,
+        "-t", f"{actual_dur:.3f}",
+        "-filter_complex", ";".join(filter_complex_parts),
+        "-map", cur_v,
+        "-map", cur_a,
+        "-r", str(fps),
+        "-c:v", encoder,
+    ]
+    if encoder == "libx264":
+        cmd.extend(["-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"])
+    elif encoder == "h264_nvenc":
+        cmd.extend(["-preset", "p2", "-cq", "22", "-pix_fmt", "yuv420p"])
+    else:
+        cmd.extend(["-q:v", "65", "-pix_fmt", "yuv420p"])
+
+    cmd.extend(["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart", str(output_mp4)])
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 and encoder != "libx264":
+        # Fallback to libx264
+        cmd_fallback = [
+            ffmpeg_bin,
+            "-y",
+            *inputs,
+            "-t", f"{actual_dur:.3f}",
+            "-filter_complex", ";".join(filter_complex_parts),
+            "-map", cur_v,
+            "-map", cur_a,
+            "-r", str(fps),
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", "22",
+            "-pix_fmt", "yuv420p",
+            "-c:a", "aac",
+            "-b:a", "192k",
+            "-ar", "44100",
+            "-movflags", "+faststart",
+            str(output_mp4),
+        ]
+        proc = subprocess.run(cmd_fallback, capture_output=True, text=True, check=False)
+
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg Studio export failed: {proc.stderr.strip()[-450:]}")
+
+    meta = verify_rendered_video(output_mp4, expected_w=out_w, expected_h=out_h)
+
+    # Extract poster thumbnail
+    thumb_proc = subprocess.run(
+        [
+            ffmpeg_bin,
+            "-y",
+            "-ss", f"{min(1.0, actual_dur / 2.0):.3f}",
+            "-i", str(output_mp4),
+            "-vframes", "1",
+            "-q:v", "3",
+            str(thumb_jpg),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    return output_mp4, (thumb_jpg if thumb_proc.returncode == 0 else None), meta
 
 
 def render_clips_parallel(

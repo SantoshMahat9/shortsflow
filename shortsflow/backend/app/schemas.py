@@ -91,6 +91,8 @@ class ClipOut(BaseModel):
     hashtags: list[str]
     reason: str
     caption_template: str
+    words: list[dict] = Field(default_factory=list)
+    editor_state: dict | None = None
     status: str
     approved: bool
     video_path: str | None
@@ -103,6 +105,53 @@ class ClipOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class SaveEditorStateRequest(BaseModel):
+    editor_state: dict
+    words: list[dict] | None = None
+    trim_start: float | None = None
+    trim_end: float | None = None
+    hook_title: str | None = None
+    title: str | None = None
+
+
+class SilenceInterval(BaseModel):
+    start: float
+    end: float
+    duration: float
+
+
+class SilenceDetectResponse(BaseModel):
+    silence_intervals: list[SilenceInterval]
+    total_silence_sec: float
+
+
+class StudioExportRequest(BaseModel):
+    resolution: Literal["1080p", "4K"] = "1080p"
+    fps: int = 30
+    aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
+    trim_start: float | None = None
+    trim_end: float | None = None
+    reframe_mode: str = "auto-follow"  # auto-follow | split | manual
+    manual_center_x: float = 0.5
+    caption_preset: str = "hormozi"
+    burn_captions: bool = True
+    subtitle_mode: str = "generate"  # original | replace | generate
+    words: list[dict] | None = None
+    broll_items: list[dict] = Field(default_factory=list)
+    sfx_markers: list[dict] = Field(default_factory=list)
+
+
+class StudioExportResponse(BaseModel):
+    status: str
+    video_url: str
+    thumbnail_url: str | None = None
+    width: int
+    height: int
+    fps: int
+    duration: float
+    size_bytes: int
 
 
 class JobOut(BaseModel):

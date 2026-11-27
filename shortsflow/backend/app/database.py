@@ -46,3 +46,5 @@ def init_db(target_engine=None) -> None:
             clip_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(clips)")).fetchall()}
             if "publish_error" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN publish_error TEXT"))
+            if "editor_state" not in clip_cols:
+                conn.execute(text("ALTER TABLE clips ADD COLUMN editor_state JSON"))

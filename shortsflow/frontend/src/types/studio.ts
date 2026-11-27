@@ -42,11 +42,13 @@ export interface BrollItem {
   imageUrl: string;
 }
 
+export type SfxType = 'whoosh' | 'boom' | 'rise' | 'pop' | 'tick';
+
 export interface SfxMarker {
   id: string;
   label: string;
   time: number;
-  type: 'whoosh' | 'boom' | 'rise';
+  type: SfxType;
 }
 
 export interface SpeechChunk {

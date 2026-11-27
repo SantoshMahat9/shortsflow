@@ -25,6 +25,7 @@ class TranscriptCache(Base):
     language: Mapped[str] = mapped_column(String(16), default="en", index=True)
     backend_used: Mapped[str] = mapped_column(String(32), default="groq")
     words: Mapped[list] = mapped_column(JSON, default=list)
+    editor_state: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=True)
     segments: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
@@ -123,6 +124,7 @@ class Clip(Base):
     reason: Mapped[str] = mapped_column(Text, default="")
     caption_template: Mapped[str] = mapped_column(String(32), default="hormozi")
     words: Mapped[list] = mapped_column(JSON, default=list)
+    editor_state: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=True)
 
     status: Mapped[str] = mapped_column(String(32), default="PENDING")  # PENDING | RENDERING | READY | APPROVED | FAILED
     approved: Mapped[bool] = mapped_column(Boolean, default=False)
