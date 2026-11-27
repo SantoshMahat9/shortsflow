@@ -1,0 +1,123 @@
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+CaptionTemplateId = Literal["hormozi", "karaoke", "beast", "box", "clean"]
+ClipLengthPreset = Literal["<30s", "30-60s", "60-90s", "auto"]
+
+
+class CreateJobFromPathOrUrl(BaseModel):
+    source_type: Literal["local_path", "url"]
+    source_input: str = Field(..., min_length=2)
+    title: str | None = None
+    rights_confirmed: bool = False
+    num_clips: int = Field(default=5, ge=1, le=10)
+    clip_length: ClipLengthPreset = "30-60s"
+    caption_template: CaptionTemplateId = "hormozi"
+    language: str = "en"
+
+
+class ClipUpdate(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    hashtags: list[str] | None = None
+    hook_title: str | None = None
+    caption_template: CaptionTemplateId | None = None
+    approved: bool | None = None
+
+
+class ScheduleClipRequest(BaseModel):
+    mode: Literal["now", "schedule"] = "schedule"
+    scheduled_at: datetime | None = None
+
+
+class AutomationSettingsUpdate(BaseModel):
+    daily_post_limit: int | None = Field(default=None, ge=1, le=20)
+    autopilot_enabled: bool | None = None
+    review_first: bool | None = None
+    watch_dir: str | None = None
+    default_num_clips: int | None = Field(default=None, ge=1, le=10)
+    default_clip_length: ClipLengthPreset | None = None
+    default_caption_template: CaptionTemplateId | None = None
+    default_language: str | None = None
+    default_publish_hour: int | None = Field(default=None, ge=0, le=23)
+
+
+class AutomationSettingsOut(BaseModel):
+    daily_post_limit: int
+    autopilot_enabled: bool
+    review_first: bool
+    watch_dir: str
+    default_num_clips: int
+    default_clip_length: str
+    default_caption_template: str
+    default_language: str
+    default_publish_hour: int
+
+    model_config = {"from_attributes": True}
+
+
+class AutopilotRunOut(BaseModel):
+    id: str
+    filename: str
+    file_path: str
+    job_id: str
+    status: str
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class ClipOut(BaseModel):
+    id: str
+    job_id: str
+    rank: int
+    start_sec: float
+    end_sec: float
+    virality_score: int
+    hook_title: str
+    title: str
+    description: str
+    hashtags: list[str]
+    reason: str
+    caption_template: str
+    status: str
+    approved: bool
+    video_path: str | None
+    thumbnail_path: str | None
+    error_message: str | None
+    scheduled_at: datetime | None
+    youtube_video_id: str | None
+    publish_status: str | None
+    publish_error: str | None = None
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class JobOut(BaseModel):
+    id: str
+    title: str
+    source_type: str
+    source_input: str
+    duration_sec: float | None
+    width: int | None
+    height: int | None
+    num_clips: int
+    clip_length: str
+    caption_template: str
+    language: str
+    status: str
+    stage: str
+    progress_pct: int
+    message: str
+    failed_stage: str | None
+    error_message: str | None
+    transcript_cached: bool
+    is_autopilot: bool = False
+    created_at: datetime
+    updated_at: datetime
+    clips: list[ClipOut] = Field(default_factory=list)
+
+    model_config = {"from_attributes": True}

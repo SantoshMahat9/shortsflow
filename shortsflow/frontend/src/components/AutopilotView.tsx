@@ -1,0 +1,245 @@
+import React, { useEffect, useState } from 'react';
+import { FolderSearch, Loader2, Play, ShieldCheck, Zap } from 'lucide-react';
+import {
+  getAutomationSettings,
+  listAutopilotRuns,
+  scanAutopilotFolder,
+  updateAutomationSettings,
+} from '../api';
+import type { AutomationSettings, AutopilotRun, CaptionTemplateId, ClipLengthPreset } from '../types';
+
+interface AutopilotViewProps {
+  onSettingsChanged?: (s: AutomationSettings) => void;
+  onOpenJob: (jobId: string) => void;
+}
+
+export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged, onOpenJob }) => {
+  const [settings, setSettings] = useState<AutomationSettings | null>(null);
+  const [runs, setRuns] = useState<AutopilotRun[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = async () => {
+    const [cfg, r] = await Promise.all([getAutomationSettings(), listAutopilotRuns()]);
+    setSettings(cfg);
+    setRuns(r);
+    onSettingsChanged?.(cfg);
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const patchSettings = async (patch: Partial<AutomationSettings>) => {
+    const updated = await updateAutomationSettings(patch);
+    setSettings(updated);
+    onSettingsChanged?.(updated);
+  };
+
+  const handleScanNow = async () => {
+    setScanning(true);
+    setNotice(null);
+    try {
+      const created = await scanAutopilotFolder();
+      setNotice(
+        created.length > 0
+          ? `Detected and started ${created.length} new video(s) from watched folder.`
+          : 'No new MP4/MOV/WEBM files found in watched folder.'
+      );
+      await load();
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  if (!settings) {
+    return <div className="h-48 rounded-2xl bg-surface-container-low animate-pulse" />;
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="font-headline text-2xl font-bold text-on-surface">Watched Folder Autopilot</h1>
+          <p className="text-xs text-on-surface-variant">
+            Drop long videos into your watched folder to automatically clip, title, and queue Shorts for YouTube.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleScanNow}
+          disabled={scanning}
+          className="inline-flex items-center gap-2 rounded-xl bg-primary-container px-4 py-2.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer"
+        >
+          {scanning ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderSearch className="h-4 w-4" />}
+          Scan Folder Now
+        </button>
+      </div>
+
+      {/* Master Toggles */}
+      <div className="grid gap-4 md:grid-cols-2">
+        <div className="flex items-center justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low p-5">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 font-headline text-sm font-bold text-on-surface">
+              <Zap className={`h-4 w-4 ${settings.autopilot_enabled ? 'text-tertiary' : 'text-outline'}`} />
+              Autopilot Mode
+            </div>
+            <p className="text-xs text-outline">
+              Continuously watches folder for new MP4/MOV/WEBM uploads.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => patchSettings({ autopilot_enabled: !settings.autopilot_enabled })}
+            className={`rounded-full px-4 py-1.5 font-code text-xs font-bold transition cursor-pointer ${
+              settings.autopilot_enabled
+                ? 'bg-tertiary text-black'
+                : 'bg-surface-container-high text-on-surface-variant'
+            }`}
+          >
+            {settings.autopilot_enabled ? 'ON' : 'OFF'}
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between rounded-2xl border border-outline-variant/25 bg-surface-container-low p-5">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 font-headline text-sm font-bold text-on-surface">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              Review First Before Scheduling
+            </div>
+            <p className="text-xs text-outline">
+              Pause clips in Ready status for your approval, or auto-queue when OFF.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => patchSettings({ review_first: !settings.review_first })}
+            className={`rounded-full px-4 py-1.5 font-code text-xs font-bold transition cursor-pointer ${
+              settings.review_first
+                ? 'bg-primary-container text-white'
+                : 'bg-surface-container-high text-on-surface-variant'
+            }`}
+          >
+            {settings.review_first ? 'PAUSE FOR REVIEW' : 'AUTO-QUEUE'}
+          </button>
+        </div>
+      </div>
+
+      {/* Watched Folder & Defaults */}
+      <div className="rounded-2xl border border-outline-variant/25 bg-surface-container-low p-5 space-y-4">
+        <div>
+          <label className="text-xs font-semibold text-on-surface-variant block mb-1.5">
+            Watched Folder Path
+          </label>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={settings.watch_dir}
+              onChange={(e) => setSettings({ ...settings, watch_dir: e.target.value })}
+              className="flex-1 rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-3.5 py-2 font-code text-xs text-on-surface"
+            />
+            <button
+              type="button"
+              onClick={() => patchSettings({ watch_dir: settings.watch_dir })}
+              className="rounded-xl bg-surface-container-high px-4 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container-highest cursor-pointer"
+            >
+              Save Path
+            </button>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-4">
+          <div>
+            <label className="text-[11px] text-outline block mb-1">Default Clips</label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={settings.default_num_clips}
+              onChange={(e) => patchSettings({ default_num_clips: Number(e.target.value) || 5 })}
+              className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 font-code text-xs text-on-surface"
+            />
+          </div>
+          <div>
+            <label className="text-[11px] text-outline block mb-1">Clip Length</label>
+            <select
+              value={settings.default_clip_length}
+              onChange={(e) => patchSettings({ default_clip_length: e.target.value as ClipLengthPreset })}
+              className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+            >
+              <option value="<30s">&lt;30s</option>
+              <option value="30-60s">30-60s</option>
+              <option value="60-90s">60-90s</option>
+              <option value="auto">Auto</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] text-outline block mb-1">Caption Template</label>
+            <select
+              value={settings.default_caption_template}
+              onChange={(e) => patchSettings({ default_caption_template: e.target.value as CaptionTemplateId })}
+              className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+            >
+              <option value="hormozi">Hormozi</option>
+              <option value="karaoke">Karaoke</option>
+              <option value="beast">Beast</option>
+              <option value="box">Box</option>
+              <option value="clean">Clean</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-[11px] text-outline block mb-1">Language</label>
+            <input
+              type="text"
+              value={settings.default_language}
+              onChange={(e) => patchSettings({ default_language: e.target.value })}
+              className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 font-code text-xs text-on-surface"
+            />
+          </div>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="rounded-xl border border-tertiary/30 bg-tertiary/10 px-4 py-2.5 text-xs text-tertiary">
+          {notice}
+        </div>
+      )}
+
+      {/* Autopilot Ingestion History */}
+      <div className="rounded-2xl border border-outline-variant/25 bg-surface-container-low p-5 space-y-3">
+        <h2 className="font-headline text-sm font-semibold text-on-surface">
+          Autopilot Queue History ({runs.length})
+        </h2>
+        {runs.length === 0 ? (
+          <p className="text-xs text-outline">
+            No files ingested from watched folder yet. Drop a video into <code className="font-code">{settings.watch_dir}</code> and click Scan Folder Now.
+          </p>
+        ) : (
+          <div className="divide-y divide-outline-variant/15">
+            {runs.map((r) => (
+              <div key={r.id} className="flex items-center justify-between gap-3 py-2.5 text-xs">
+                <div>
+                  <div className="font-semibold text-on-surface">{r.filename}</div>
+                  <div className="font-code text-[11px] text-outline">{r.file_path}</div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-surface-container px-2.5 py-0.5 font-code text-[10px] text-primary">
+                    {r.status}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenJob(r.job_id)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-primary-container/25 px-2.5 py-1 text-[11px] font-semibold text-primary hover:bg-primary-container hover:text-white cursor-pointer"
+                  >
+                    <Play className="h-3 w-3" /> Open
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

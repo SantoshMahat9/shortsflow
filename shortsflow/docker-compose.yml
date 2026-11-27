@@ -1,0 +1,81 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: shortsflow-redis
+    ports:
+      - "6380:6379"
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: shortsflow-api
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: sqlite:////storage/shortsflow.db
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+      LOCAL_BACKGROUND_DISPATCH: "false"
+    ports:
+      - "8010:8010"
+    volumes:
+      - ./backend:/app
+      - ./storage:/storage
+    depends_on:
+      - redis
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8010 --reload
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: shortsflow-worker
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: sqlite:////storage/shortsflow.db
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+      LOCAL_BACKGROUND_DISPATCH: "false"
+    volumes:
+      - ./backend:/app
+      - ./storage:/storage
+    depends_on:
+      - redis
+    command: celery -A app.workers.tasks.celery_app worker --loglevel=info --concurrency=2
+
+  beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: shortsflow-beat
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: sqlite:////storage/shortsflow.db
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+      LOCAL_BACKGROUND_DISPATCH: "false"
+    volumes:
+      - ./backend:/app
+      - ./storage:/storage
+    depends_on:
+      - redis
+    command: celery -A app.workers.tasks.celery_app beat --loglevel=info
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: shortsflow-frontend
+    ports:
+      - "3010:3010"
+    environment:
+      VITE_API_URL: http://localhost:8010
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    depends_on:
+      - api
+    command: npm run dev

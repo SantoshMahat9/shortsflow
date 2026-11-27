@@ -1,0 +1,25 @@
+import pytest
+
+from app.pipeline.captions import CAPTION_PRESETS, build_ass_subtitles
+
+
+@pytest.mark.parametrize("template", list(CAPTION_PRESETS.keys()))
+def test_build_ass_subtitles_all_templates(template):
+    words = [
+        {"word": "Here", "start": 10.0, "end": 10.3},
+        {"word": "is", "start": 10.35, "end": 10.6},
+        {"word": "why", "start": 10.65, "end": 11.0},
+    ]
+    ass = build_ass_subtitles(
+        words=words,
+        clip_start_sec=10.0,
+        clip_end_sec=25.0,
+        hook_title="STOP MAKING THIS MISTAKE",
+        template=template,
+    )
+    assert "[Script Info]" in ass
+    assert "Style: Caption," in ass
+    assert "Style: HookBanner," in ass
+    assert "STOP MAKING THIS MISTAKE" in ass.upper()
+    assert "0:00:00.00,0:00:03.00,HookBanner" in ass
+    assert "\\fscx110\\fscy110" in ass

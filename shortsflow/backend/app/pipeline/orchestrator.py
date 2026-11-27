@@ -1,0 +1,313 @@
+from collections.abc import Callable
+import logging
+from pathlib import Path
+
+from sqlalchemy import delete, select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models import Clip, Job
+from app.pipeline.audio import (
+    compute_file_sha256,
+    download_owned_url,
+    extract_audio_16k_mono,
+    probe_video,
+)
+from app.pipeline.captions import build_ass_subtitles
+from app.pipeline.crop import build_ffmpeg_crop_filter, detect_smoothed_crop_path
+from app.pipeline.moments import find_moments_parallel
+from app.pipeline.render import render_clips_parallel, render_single_clip
+from app.pipeline.transcribe import transcribe_with_cache
+
+logger = logging.getLogger(__name__)
+
+STAGES = ["INGEST", "TRANSCRIBE", "MOMENTS", "RENDER"]
+
+
+def _emit(
+    db: Session,
+    job: Job,
+    status: str,
+    stage: str,
+    pct: int,
+    message: str,
+    publisher: Callable[[str, dict], None] | None,
+    event_type: str = "progress",
+    extra: dict | None = None,
+) -> None:
+    job.status = status
+    job.stage = stage
+    job.progress_pct = pct
+    job.message = message
+    db.commit()
+    if publisher:
+        payload = {
+            "type": event_type,
+            "job_id": job.id,
+            "status": status,
+            "stage": stage,
+            "progress_pct": pct,
+            "message": message,
+            "failed_stage": job.failed_stage,
+            "error_message": job.error_message,
+            "transcript_cached": job.transcript_cached,
+        }
+        if extra:
+            payload.update(extra)
+        publisher(job.id, payload)
+
+
+def rerender_clip_with_template(
+    db: Session,
+    settings: Settings,
+    clip: Clip,
+    job: Job,
+) -> Clip:
+    """Re-render a single clip (e.g., after switching caption template or editing hook title)."""
+    if not job.video_path:
+        raise ValueError("Source video is missing.")
+    src_video = settings.storage_root / job.video_path
+    src_w = job.width or 1920
+    src_h = job.height or 1080
+    centers = detect_smoothed_crop_path(src_video, clip.start_sec, clip.end_sec)
+    crop_filter = build_ffmpeg_crop_filter(src_w, src_h, centers)
+    ass_text = build_ass_subtitles(
+        words=list(clip.words or []),
+        clip_start_sec=clip.start_sec,
+        clip_end_sec=clip.end_sec,
+        hook_title=clip.hook_title,
+        template=clip.caption_template,
+    )
+    rel_mp4 = f"clips/{job.id}/{clip.id}.mp4"
+    rel_jpg = f"clips/{job.id}/{clip.id}.jpg"
+    out_mp4, out_jpg = render_single_clip(
+        source_video=src_video,
+        start_sec=clip.start_sec,
+        end_sec=clip.end_sec,
+        crop_filter=crop_filter,
+        ass_content=ass_text,
+        output_mp4=settings.storage_root / rel_mp4,
+        thumb_jpg=settings.storage_root / rel_jpg,
+        work_dir=settings.storage_root / "work" / job.id,
+        clip_id=clip.id,
+    )
+    clip.video_path = rel_mp4
+    clip.thumbnail_path = rel_jpg if out_jpg else None
+    clip.status = "READY"
+    clip.error_message = None
+    db.commit()
+    db.refresh(clip)
+    return clip
+
+
+def run_job_pipeline(
+    db: Session,
+    settings: Settings,
+    job_id: str,
+    start_stage: str | None = None,
+    publisher: Callable[[str, dict], None] | None = None,
+    stage_overrides: dict[str, Callable[..., None]] | None = None,
+) -> Job:
+    """Execute ShortsFlow fast pipeline with stage-level error isolation, caching, and progressive clip SSE."""
+    job = db.get(Job, job_id)
+    if job is None:
+        raise ValueError(f"Job {job_id} not found")
+
+    overrides = stage_overrides or {}
+    start_idx = STAGES.index(start_stage) if (start_stage in STAGES) else 0
+    transcript_state: dict = {"words": [], "segments": []}
+
+    def _run_ingest() -> None:
+        if job.source_type == "url":
+            rel_video = f"jobs/{job.id}/source.mp4"
+            abs_video = settings.storage_root / rel_video
+            if not abs_video.exists():
+                download_owned_url(job.source_input, abs_video)
+            job.video_path = rel_video
+        elif job.source_type == "local_path":
+            src = Path(job.source_input)
+            if not src.exists():
+                raise FileNotFoundError(f"Local file not found: {src}")
+            job.video_path = str(src) if src.is_absolute() else job.source_input
+        if not job.video_path:
+            raise ValueError("Missing source video path.")
+
+        abs_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+        info = probe_video(abs_video)
+        job.duration_sec = info.duration_sec
+        job.width = info.width
+        job.height = info.height
+        job.file_sha256 = compute_file_sha256(abs_video)
+
+        rel_wav = f"jobs/{job.id}/audio_16k.wav"
+        extract_audio_16k_mono(abs_video, settings.storage_root / rel_wav)
+        job.audio_path = rel_wav
+        db.commit()
+
+    def _run_transcribe() -> None:
+        if not job.audio_path or not job.file_sha256:
+            raise ValueError("Audio/hash missing; run INGEST first.")
+        words, segments, cache_hit = transcribe_with_cache(
+            db=db,
+            file_sha256=job.file_sha256,
+            wav_path=settings.storage_root / job.audio_path,
+            backend=settings.TRANSCRIBE_BACKEND,
+            groq_api_key=settings.GROQ_API_KEY,
+            local_model=settings.LOCAL_WHISPER_MODEL,
+            language=job.language,
+        )
+        job.transcript_cached = cache_hit
+        transcript_state["words"] = words
+        transcript_state["segments"] = segments
+        db.commit()
+
+    def _run_moments() -> None:
+        if not transcript_state["words"] and job.file_sha256:
+            # Reload from cache if retrying from MOMENTS
+            words, segments, hit = transcribe_with_cache(
+                db=db,
+                file_sha256=job.file_sha256,
+                wav_path=settings.storage_root / (job.audio_path or ""),
+                backend=settings.TRANSCRIBE_BACKEND,
+                groq_api_key=settings.GROQ_API_KEY,
+                local_model=settings.LOCAL_WHISPER_MODEL,
+                language=job.language,
+            )
+            transcript_state["words"] = words
+            transcript_state["segments"] = segments
+            job.transcript_cached = hit
+
+        moments = find_moments_parallel(
+            words=transcript_state["words"],
+            segments=transcript_state["segments"],
+            duration_sec=job.duration_sec or 0.0,
+            num_clips=job.num_clips,
+            clip_length=job.clip_length,
+            anthropic_api_key=settings.ANTHROPIC_API_KEY,
+            model_name=settings.CLAUDE_MODEL,
+        )
+
+        db.execute(delete(Clip).where(Clip.job_id == job.id))
+        for m in moments:
+            clip_words = [
+                w
+                for w in transcript_state["words"]
+                if float(w["end"]) > m["start_sec"] and float(w["start"]) < m["end_sec"]
+            ]
+            db.add(
+                Clip(
+                    job_id=job.id,
+                    rank=m["rank"],
+                    start_sec=m["start_sec"],
+                    end_sec=m["end_sec"],
+                    virality_score=m["virality_score"],
+                    hook_title=m["hook_title"],
+                    title=m["title"],
+                    description=m["description"],
+                    hashtags=m["hashtags"],
+                    reason=m["reason"],
+                    caption_template=job.caption_template,
+                    words=clip_words,
+                    status="RENDERING",
+                )
+            )
+        db.commit()
+
+    def _run_render() -> None:
+        abs_video = Path(job.video_path) if Path(job.video_path or "").is_absolute() else (settings.storage_root / (job.video_path or ""))
+        clips = list(db.scalars(select(Clip).where(Clip.job_id == job.id).order_by(Clip.rank)))
+        if not clips:
+            return
+
+        src_w = job.width or 1920
+        src_h = job.height or 1080
+        render_tasks: list[dict] = []
+        for clip in clips:
+            centers = detect_smoothed_crop_path(abs_video, clip.start_sec, clip.end_sec)
+            crop_filter = build_ffmpeg_crop_filter(src_w, src_h, centers)
+            ass_text = build_ass_subtitles(
+                words=list(clip.words or []),
+                clip_start_sec=clip.start_sec,
+                clip_end_sec=clip.end_sec,
+                hook_title=clip.hook_title,
+                template=clip.caption_template,
+            )
+            rel_mp4 = f"clips/{job.id}/{clip.id}.mp4"
+            rel_jpg = f"clips/{job.id}/{clip.id}.jpg"
+            render_tasks.append({
+                "clip_id": clip.id,
+                "rel_mp4": rel_mp4,
+                "rel_jpg": rel_jpg,
+                "source_video": abs_video,
+                "start_sec": clip.start_sec,
+                "end_sec": clip.end_sec,
+                "crop_filter": crop_filter,
+                "ass_content": ass_text,
+                "output_mp4": settings.storage_root / rel_mp4,
+                "thumb_jpg": settings.storage_root / rel_jpg,
+                "work_dir": settings.storage_root / "work" / job.id,
+            })
+
+        task_lookup = {t["clip_id"]: t for t in render_tasks}
+        total = len(render_tasks)
+        completed_count = 0
+
+        def _on_clip_done(clip_id: str, mp4: Path | None, jpg: Path | None, err: str | None) -> None:
+            nonlocal completed_count
+            completed_count += 1
+            c = db.get(Clip, clip_id)
+            if c is not None:
+                if err:
+                    c.status = "FAILED"
+                    c.error_message = err
+                else:
+                    c.video_path = task_lookup[clip_id]["rel_mp4"]
+                    c.thumbnail_path = task_lookup[clip_id]["rel_jpg"] if jpg else None
+                    c.status = "READY"
+                db.commit()
+
+            pct = 65 + int((completed_count / total) * 34)
+            _emit(
+                db,
+                job,
+                "RENDER",
+                "render",
+                pct,
+                f"Rendered clip {completed_count}/{total}...",
+                publisher,
+                event_type="clip_ready",
+                extra={"clip_id": clip_id},
+            )
+
+        render_clips_parallel(render_tasks, on_clip_finished=_on_clip_done)
+
+    stage_map: dict[str, tuple[str, int, str, Callable[[], None]]] = {
+        "INGEST": ("ingest", 15, "Extracting 16kHz mono audio & hashing source...", lambda: overrides["INGEST"](db, settings, job) if "INGEST" in overrides else _run_ingest()),
+        "TRANSCRIBE": ("transcribe", 35, "Transcribing audio (Groq Whisper / local cache)...", lambda: overrides["TRANSCRIBE"](db, settings, job) if "TRANSCRIBE" in overrides else _run_transcribe()),
+        "MOMENTS": ("moments", 55, "Picking viral moments with Claude in parallel...", lambda: overrides["MOMENTS"](db, settings, job) if "MOMENTS" in overrides else _run_moments()),
+        "RENDER": ("render", 65, "Detecting faces (320px/2s) & rendering clips in parallel...", lambda: overrides["RENDER"](db, settings, job) if "RENDER" in overrides else _run_render()),
+    }
+
+    for st in STAGES[start_idx:]:
+        slug, pct, msg, fn = stage_map[st]
+        try:
+            job.error_message = None
+            _emit(db, job, st, slug, pct, msg, publisher)
+            fn()
+        except Exception as exc:
+            logger.exception("ShortsFlow failed at stage=%s job=%s", st, job_id)
+            job.failed_stage = st
+            job.error_message = str(exc)
+            _emit(db, job, "FAILED", slug, pct, f"Failed at {st}: {exc}", publisher)
+            return job
+
+    job.failed_stage = None
+    job.error_message = None
+    _emit(db, job, "COMPLETED", "completed", 100, "All Shorts rendered and ready!", publisher)
+    try:
+        from app.services.autopilot import handle_autopilot_post_pipeline
+
+        handle_autopilot_post_pipeline(db, settings, job)
+    except Exception as exc:
+        logger.debug("Autopilot post-pipeline skipped (%s)", exc)
+    return job

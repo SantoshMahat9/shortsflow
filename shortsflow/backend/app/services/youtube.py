@@ -1,0 +1,182 @@
+from datetime import date, datetime, timedelta, timezone
+import json
+import logging
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.config import Settings
+from app.models import AutomationSettings, Clip, YouTubeToken
+
+logger = logging.getLogger(__name__)
+
+YOUTUBE_SCOPES = [
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+]
+
+
+def get_or_create_settings(db: Session, settings: Settings) -> AutomationSettings:
+    row = db.get(AutomationSettings, 1)
+    if row is None:
+        row = AutomationSettings(id=1, watch_dir=settings.WATCH_DIR)
+        db.add(row)
+        db.commit()
+        db.refresh(row)
+    elif not row.watch_dir:
+        row.watch_dir = settings.WATCH_DIR
+        db.commit()
+        db.refresh(row)
+    return row
+
+
+def count_posts_on_date(db: Session, target_day: date, exclude_clip_id: str | None = None) -> int:
+    """Count scheduled or published Shorts on a UTC calendar date."""
+    clips = list(db.scalars(select(Clip).where(Clip.scheduled_at.is_not(None))))
+    total = 0
+    for c in clips:
+        if exclude_clip_id and c.id == exclude_clip_id:
+            continue
+        if c.publish_status in ("SCHEDULED", "PUBLISHED") and c.scheduled_at is not None:
+            dt = c.scheduled_at
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt.astimezone(timezone.utc).date() == target_day:
+                total += 1
+    return total
+
+
+def find_next_available_slot(
+    db: Session,
+    daily_limit: int,
+    preferred_hour_utc: int = 15,
+    start_from: datetime | None = None,
+) -> datetime:
+    """Allocate the earliest future date-time slot that respects daily_limit."""
+    now = start_from or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+
+    for day_offset in range(0, 90):
+        candidate_day = (now + timedelta(days=day_offset)).date()
+        count = count_posts_on_date(db, candidate_day)
+        if count < max(1, daily_limit):
+            slot = datetime(
+                candidate_day.year,
+                candidate_day.month,
+                candidate_day.day,
+                preferred_hour_utc,
+                0,
+                0,
+                tzinfo=timezone.utc,
+            ) + timedelta(minutes=count * 45)
+            if slot <= now:
+                slot = now + timedelta(minutes=10 + count * 15)
+            return slot
+
+    return now + timedelta(days=90)
+
+
+def build_oauth_flow(settings: Settings):
+    if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
+        raise ValueError("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set in .env for YouTube OAuth.")
+    from google_auth_oauthlib.flow import Flow
+
+    client_config = {
+        "web": {
+            "client_id": settings.GOOGLE_CLIENT_ID,
+            "client_secret": settings.GOOGLE_CLIENT_SECRET,
+            "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+            "token_uri": "https://oauth2.googleapis.com/token",
+            "redirect_uris": [settings.GOOGLE_REDIRECT_URI],
+        }
+    }
+    return Flow.from_client_config(
+        client_config=client_config,
+        scopes=YOUTUBE_SCOPES,
+        redirect_uri=settings.GOOGLE_REDIRECT_URI,
+    )
+
+
+def get_youtube_connection_status(db: Session, settings: Settings) -> dict:
+    token = db.get(YouTubeToken, 1)
+    return {
+        "oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+        "connected": token is not None,
+        "channel_title": token.channel_title if token else None,
+        "updated_at": token.updated_at.isoformat() if token else None,
+    }
+
+
+def upload_short_to_youtube(
+    db: Session,
+    settings: Settings,
+    clip: Clip,
+    publish_at: datetime | None = None,
+) -> str:
+    """Upload a rendered 9:16 MP4 clip to YouTube Data API v3 via stored OAuth2 credentials."""
+    token_row = db.get(YouTubeToken, 1)
+    if token_row is None:
+        raise ValueError("YouTube account is not connected. Click 'Connect YouTube' in Schedule first.")
+    if not clip.video_path:
+        raise ValueError("Clip has not been rendered yet.")
+
+    video_file = settings.storage_root / clip.video_path
+    if not video_file.exists():
+        raise FileNotFoundError(f"Rendered clip missing: {video_file}")
+
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaFileUpload
+
+    creds = Credentials.from_authorized_user_info(json.loads(token_row.credentials_json), YOUTUBE_SCOPES)
+    if creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+        token_row.credentials_json = creds.to_json()
+        db.commit()
+
+    youtube = build("youtube", "v3", credentials=creds)
+
+    title = (clip.title or "ShortsFlow Clip").strip()
+    if "#shorts" not in title.lower():
+        title = f"{title[:88]} #Shorts"
+
+    tags = [t.lstrip("#") for t in (clip.hashtags or []) if str(t).strip()]
+    if "Shorts" not in tags:
+        tags.insert(0, "Shorts")
+
+    desc_tags = " ".join(f"#{t}" for t in tags[:6])
+    description = f"{(clip.description or '').strip()}\n\n{desc_tags}".strip()
+
+    status_body: dict = {
+        "privacyStatus": "private" if publish_at else "public",
+        "selfDeclaredMadeForKids": False,
+    }
+    if publish_at is not None:
+        dt = publish_at if publish_at.tzinfo else publish_at.replace(tzinfo=timezone.utc)
+        status_body["publishAt"] = dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    body = {
+        "snippet": {
+            "title": title[:100],
+            "description": description[:4500],
+            "tags": tags[:15],
+            "categoryId": "22",
+        },
+        "status": status_body,
+    }
+
+    media = MediaFileUpload(str(video_file), mimetype="video/mp4", chunksize=4 * 1024 * 1024, resumable=True)
+    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    response = None
+    while response is None:
+        _, response = request.next_chunk()
+
+    yt_id = str(response.get("id"))
+    clip.youtube_video_id = yt_id
+    clip.publish_status = "SCHEDULED" if publish_at else "PUBLISHED"
+    clip.scheduled_at = publish_at or datetime.now(timezone.utc)
+    clip.publish_error = None
+    db.commit()
+    return yt_id

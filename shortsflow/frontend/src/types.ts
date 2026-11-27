@@ -1,0 +1,89 @@
+export type CaptionTemplateId = 'hormozi' | 'karaoke' | 'beast' | 'box' | 'clean';
+export type ClipLengthPreset = '<30s' | '30-60s' | '60-90s' | 'auto';
+export type NavTab = 'create' | 'library' | 'results' | 'inspector' | 'brandkit' | 'calendar' | 'autopilot';
+
+export interface ClipRecord {
+  id: string;
+  job_id: string;
+  rank: number;
+  start_sec: number;
+  end_sec: number;
+  virality_score: number;
+  hook_title: string;
+  title: string;
+  description: string;
+  hashtags: string[];
+  reason: string;
+  caption_template: CaptionTemplateId;
+  status: 'PENDING' | 'RENDERING' | 'READY' | 'APPROVED' | 'FAILED';
+  approved: boolean;
+  video_path: string | null;
+  thumbnail_path: string | null;
+  error_message: string | null;
+  scheduled_at: string | null;
+  youtube_video_id: string | null;
+  publish_status: string | null;
+  publish_error?: string | null;
+  created_at: string;
+}
+
+export interface JobRecord {
+  id: string;
+  title: string;
+  source_type: 'upload' | 'local_path' | 'url' | 'autopilot';
+  source_input: string;
+  duration_sec: number | null;
+  width: number | null;
+  height: number | null;
+  num_clips: number;
+  clip_length: ClipLengthPreset;
+  caption_template: CaptionTemplateId;
+  language: string;
+  status: string;
+  stage: string;
+  progress_pct: number;
+  message: string;
+  failed_stage: string | null;
+  error_message: string | null;
+  transcript_cached: boolean;
+  is_autopilot?: boolean;
+  created_at: string;
+  updated_at: string;
+  clips: ClipRecord[];
+}
+
+export interface HealthInfo {
+  status: string;
+  service: string;
+  transcribe_backend: string;
+  groq_configured: boolean;
+  anthropic_configured: boolean;
+}
+
+export interface AutomationSettings {
+  daily_post_limit: number;
+  autopilot_enabled: boolean;
+  review_first: boolean;
+  watch_dir: string;
+  default_num_clips: number;
+  default_clip_length: ClipLengthPreset;
+  default_caption_template: CaptionTemplateId;
+  default_language: string;
+  default_publish_hour: number;
+}
+
+export interface YouTubeStatus {
+  oauth_configured: boolean;
+  connected: boolean;
+  channel_title: string | null;
+  updated_at: string | null;
+}
+
+export interface AutopilotRun {
+  id: string;
+  filename: string;
+  file_path: string;
+  job_id: string;
+  status: string;
+  created_at: string;
+}
