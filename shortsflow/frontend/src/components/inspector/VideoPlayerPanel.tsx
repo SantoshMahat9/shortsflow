@@ -277,13 +277,13 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
           </div>
         )}
 
-        {/* Dynamic On-Screen Animated Captions */}
-        <div
-          className={`absolute inset-x-3 flex flex-col items-center text-center pointer-events-none ${
-            clip.aspectRatio === '16:9' ? 'bottom-6' : 'bottom-[24%]'
-          }`}
-        >
-          {captionPhrase.words.length > 0 && (
+        {/* Dynamic On-Screen Animated Captions - only render as overlay preview if video is NOT yet rendered */}
+        {!clip.videoUrl && captionPhrase.words.length > 0 && (
+          <div
+            className={`absolute inset-x-3 flex flex-col items-center text-center pointer-events-none ${
+              clip.aspectRatio === '16:9' ? 'bottom-6' : 'bottom-[24%]'
+            }`}
+          >
             <div className="bg-[#0e0e10]/85 backdrop-blur-md px-3 py-1.5 rounded-xl flex flex-wrap items-center justify-center gap-1.5 shadow-2xl">
               {captionPhrase.words.map((w) => {
                 const isWordActive = w.id === captionPhrase.activeId;
@@ -311,14 +311,14 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
                 );
               })}
             </div>
-          )}
 
-          {activeEmoji && (
-            <div className="text-[24px] mt-1 drop-shadow-lg" aria-hidden="true">
-              {activeEmoji}
-            </div>
-          )}
-        </div>
+            {activeEmoji && (
+              <div className="text-[24px] mt-1 drop-shadow-lg" aria-hidden="true">
+                {activeEmoji}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Simulated TikTok / Reels / Feed Overlay Elements */}
         {clip.hudMode !== 'clean' && clip.aspectRatio === '9:16' && (
