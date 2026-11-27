@@ -1,1 +1,0 @@
-"""ClipForge backend test suite."""

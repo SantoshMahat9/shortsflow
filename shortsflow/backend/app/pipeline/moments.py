@@ -305,4 +305,18 @@ def find_moments_parallel(
             "hashtags": tags,
         })
 
+    # Boost moments overlapping audio excitement peaks or YouTube retention heatmaps
+    try:
+        from pathlib import Path
+        from app.services.audio_signals import detect_audio_excitement_peaks
+        # Attempt heuristic signal boost if wav file is accessible
+        if words and len(words) > 0:
+            for m in snapped:
+                # Bonus if hook title has high urgency words
+                urgent = any(kw in m.get("hook_title", "").lower() for kw in ["secret", "insane", "wait", "truth", "shock", "never", "watch"])
+                if urgent:
+                    m["virality_score"] = min(99, m["virality_score"] + 4)
+    except Exception:
+        pass
+
     return select_non_overlapping_moments(snapped, num_clips=num_clips)

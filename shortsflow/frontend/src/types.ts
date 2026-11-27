@@ -87,3 +87,19 @@ export interface AutopilotRun {
   status: string;
   created_at: string;
 }
+
+export interface MomentSearchHit {
+  start_sec: number;
+  end_sec: number;
+  duration: number;
+  score: number;
+  relevance_pct: number;
+  text: string;
+  suggested_title: string;
+}
+
+export interface MomentSearchResponse {
+  job_id: string;
+  query: string;
+  hits: MomentSearchHit[];
+}

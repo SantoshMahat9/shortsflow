@@ -6,6 +6,7 @@ import type {
   ClipRecord,
   HealthInfo,
   JobRecord,
+  MomentSearchResponse,
   YouTubeStatus,
 } from './types';
 
@@ -201,5 +202,40 @@ export async function listAutopilotRuns(): Promise<AutopilotRun[]> {
 export async function scanAutopilotFolder(): Promise<JobRecord[]> {
   const res = await fetch(`${API_BASE}/api/autopilot/scan`, { method: 'POST' });
   if (!res.ok) throw new Error('Autopilot scan failed');
+  return res.json();
+}
+
+// === Semantic Moment Search & On-Demand Clipping ===
+
+export async function searchJobMoments(
+  jobId: string,
+  query: string,
+  topK: number = 3
+): Promise<MomentSearchResponse> {
+  const res = await fetch(`${API_BASE}/api/jobs/${jobId}/search-moments`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, top_k: topK }),
+  });
+  if (!res.ok) throw new Error('Semantic moment search failed');
+  return res.json();
+}
+
+export async function clipCustomMoment(
+  jobId: string,
+  payload: {
+    start_sec: number;
+    end_sec: number;
+    title?: string;
+    hook_title?: string;
+    caption_template?: CaptionTemplateId;
+  }
+): Promise<ClipRecord> {
+  const res = await fetch(`${API_BASE}/api/jobs/${jobId}/clip-moment`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error('Failed to generate custom moment clip');
   return res.json();
 }

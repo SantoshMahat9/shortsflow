@@ -19,7 +19,7 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.config import Settings, get_settings
 from app.database import SessionLocal, get_db, init_db
-from app.models import AutopilotRun, Clip, Job, YouTubeToken
+from app.models import AutopilotRun, Clip, Job, TranscriptCache, YouTubeToken
 from app.pipeline.captions import CAPTION_PRESETS
 from app.pipeline.orchestrator import rerender_clip_with_template, run_job_pipeline
 from app.schemas import (
@@ -29,10 +29,15 @@ from app.schemas import (
     ClipOut,
     ClipUpdate,
     CreateJobFromPathOrUrl,
+    CustomClipRequest,
     JobOut,
+    MomentSearchHit,
+    MomentSearchRequest,
+    MomentSearchResponse,
     ScheduleClipRequest,
 )
 from app.services.autopilot import scan_watch_folder
+from app.services.search import search_transcript_moments
 from app.services.youtube import (
     build_oauth_flow,
     count_posts_on_date,
@@ -327,6 +332,143 @@ def update_automation_settings(
     db.commit()
     db.refresh(row)
     return AutomationSettingsOut.model_validate(row)
+
+
+@app.post("/api/jobs/{job_id}/search-moments", response_model=MomentSearchResponse)
+def search_job_moments(
+    job_id: str,
+    payload: MomentSearchRequest,
+    db: Session = Depends(get_db),
+) -> MomentSearchResponse:
+    job = db.get(Job, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+
+    words: list[dict] = []
+    segments: list[dict] = []
+    if job.file_sha256:
+        cached = db.scalar(
+            select(TranscriptCache).where(
+                TranscriptCache.file_sha256 == job.file_sha256,
+                TranscriptCache.language == job.language,
+            )
+        )
+        if cached:
+            words = list(cached.words or [])
+            segments = list(cached.segments or [])
+
+    hits = search_transcript_moments(
+        words=words,
+        segments=segments,
+        query=payload.query,
+        top_k=payload.top_k,
+        min_duration=payload.min_duration,
+        max_duration=payload.max_duration,
+    )
+    return MomentSearchResponse(
+        job_id=job.id,
+        query=payload.query,
+        hits=[MomentSearchHit(**h) for h in hits],
+    )
+
+
+@app.post("/api/jobs/{job_id}/clip-moment", response_model=ClipOut)
+def clip_custom_moment(
+    job_id: str,
+    payload: CustomClipRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ClipOut:
+    import uuid
+    job = db.get(Job, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if not job.video_path or not Path(job.video_path).exists():
+        raise HTTPException(status_code=400, detail="Source video not available on disk")
+
+    words: list[dict] = []
+    if job.file_sha256:
+        cached = db.scalar(
+            select(TranscriptCache).where(
+                TranscriptCache.file_sha256 == job.file_sha256,
+                TranscriptCache.language == job.language,
+            )
+        )
+        if cached:
+            words = list(cached.words or [])
+
+    rank = len(job.clips) + 1
+    hook = payload.hook_title or f"Custom Highlight #{rank}"
+    title = payload.title or f"{job.title} - Clip #{rank}"
+    clip_id = str(uuid.uuid4())
+
+    new_clip = Clip(
+        id=clip_id,
+        job_id=job.id,
+        rank=rank,
+        start_sec=payload.start_sec,
+        end_sec=payload.end_sec,
+        virality_score=88,
+        hook_title=hook,
+        title=title,
+        description=f"{hook}\n\nFrom: {job.title}",
+        hashtags=["#Shorts", "#Viral", "#Clip"],
+        reason="Semantic prompt moment extraction",
+        caption_template=payload.caption_template,
+        status="PENDING",
+    )
+    db.add(new_clip)
+    db.commit()
+    db.refresh(new_clip)
+
+    try:
+        from app.pipeline.render import render_short_clip
+        from app.pipeline.captions import build_ass_subtitles, HookBanner
+        from app.pipeline.crop import compute_9_16_crop_box
+
+        video_path = Path(job.video_path)
+        out_clip_path = settings.storage_rendered_dir / f"clip_{new_clip.id}.mp4"
+        out_thumb_path = settings.storage_rendered_dir / f"thumb_{new_clip.id}.jpg"
+        out_ass_path = settings.storage_cache_dir / f"captions_{new_clip.id}.ass"
+
+        sub_words = [
+            w for w in words
+            if float(w.get("end", 0)) >= new_clip.start_sec and float(w.get("start", 0)) <= new_clip.end_sec
+        ]
+        hook_banner = HookBanner(title=new_clip.hook_title, duration_sec=3.0)
+        build_ass_subtitles(
+            words=sub_words,
+            out_ass_path=out_ass_path,
+            template=new_clip.caption_template,
+            time_offset_sec=new_clip.start_sec,
+            hook_banner=hook_banner,
+        )
+
+        crop_filter = compute_9_16_crop_box(video_path, start_sec=new_clip.start_sec, duration_sec=new_clip.end_sec - new_clip.start_sec)
+
+        render_short_clip(
+            src_video=video_path,
+            start_sec=new_clip.start_sec,
+            end_sec=new_clip.end_sec,
+            crop_filter=crop_filter,
+            ass_path=out_ass_path,
+            out_clip_path=out_clip_path,
+            out_thumb_path=out_thumb_path,
+        )
+
+        new_clip.video_path = f"/storage/rendered/{out_clip_path.name}"
+        new_clip.thumbnail_path = f"/storage/rendered/{out_thumb_path.name}"
+        new_clip.status = "READY"
+        db.commit()
+        db.refresh(new_clip)
+    except Exception as exc:
+        logger.exception("Failed to render custom moment clip: %s", exc)
+        new_clip.status = "FAILED"
+        new_clip.error_message = str(exc)
+        db.commit()
+        db.refresh(new_clip)
+
+    return ClipOut.model_validate(new_clip)
 
 
 @app.get("/api/schedule", response_model=list[ClipOut])

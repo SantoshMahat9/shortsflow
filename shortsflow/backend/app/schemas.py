@@ -121,3 +121,34 @@ class JobOut(BaseModel):
     clips: list[ClipOut] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
+
+
+class MomentSearchRequest(BaseModel):
+    query: str = Field(..., min_length=2)
+    top_k: int = Field(default=3, ge=1, le=10)
+    min_duration: float = Field(default=15.0, ge=5.0)
+    max_duration: float = Field(default=60.0, le=120.0)
+
+
+class MomentSearchHit(BaseModel):
+    start_sec: float
+    end_sec: float
+    duration: float
+    score: float
+    relevance_pct: int
+    text: str
+    suggested_title: str
+
+
+class MomentSearchResponse(BaseModel):
+    job_id: str
+    query: str
+    hits: list[MomentSearchHit]
+
+
+class CustomClipRequest(BaseModel):
+    start_sec: float = Field(..., ge=0.0)
+    end_sec: float = Field(..., gt=0.0)
+    title: str | None = None
+    hook_title: str | None = None
+    caption_template: CaptionTemplateId = "hormozi"

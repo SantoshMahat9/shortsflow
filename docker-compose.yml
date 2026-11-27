@@ -1,118 +1,81 @@
 services:
-  postgres:
-    image: pgvector/pgvector:pg16
-    container_name: clipforge-postgres
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-clipforge}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-clipforge_secret}
-      POSTGRES_DB: ${POSTGRES_DB:-clipforge}
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-clipforge} -d ${POSTGRES_DB:-clipforge}"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   redis:
     image: redis:7-alpine
-    container_name: clipforge-redis
+    container_name: shortsflow-redis
     ports:
-      - "6379:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+      - "6380:6379"
 
   api:
     build:
-      context: ./backend
+      context: ./shortsflow/backend
       dockerfile: Dockerfile
-    container_name: clipforge-api
+    container_name: shortsflow-api
     env_file:
-      - .env
+      - ./shortsflow/.env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://clipforge:clipforge_secret@postgres:5432/clipforge}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      STORAGE_DIR: ${STORAGE_DIR:-/storage}
+      DATABASE_URL: sqlite:////storage/shortsflow.db
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+      LOCAL_BACKGROUND_DISPATCH: "false"
     ports:
-      - "8000:8000"
+      - "8010:8010"
     volumes:
-      - ./backend:/app
-      - ./storage:${STORAGE_DIR:-/storage}
+      - ./shortsflow/backend:/app
+      - ./shortsflow/storage:/storage
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      - redis
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8010 --reload
 
   worker:
     build:
-      context: ./backend
+      context: ./shortsflow/backend
       dockerfile: Dockerfile
-    container_name: clipforge-worker
+    container_name: shortsflow-worker
     env_file:
-      - .env
+      - ./shortsflow/.env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://clipforge:clipforge_secret@postgres:5432/clipforge}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      STORAGE_DIR: ${STORAGE_DIR:-/storage}
+      DATABASE_URL: sqlite:////storage/shortsflow.db
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+      LOCAL_BACKGROUND_DISPATCH: "false"
     volumes:
-      - ./backend:/app
-      - ./storage:${STORAGE_DIR:-/storage}
+      - ./shortsflow/backend:/app
+      - ./shortsflow/storage:/storage
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    command: celery -A app.workers.celery_app.celery_app worker --loglevel=info --concurrency=2
+      - redis
+    command: celery -A app.workers.tasks.celery_app worker --loglevel=info --concurrency=2
 
   beat:
     build:
-      context: ./backend
+      context: ./shortsflow/backend
       dockerfile: Dockerfile
-    container_name: clipforge-beat
+    container_name: shortsflow-beat
     env_file:
-      - .env
+      - ./shortsflow/.env
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://clipforge:clipforge_secret@postgres:5432/clipforge}
-      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
-      STORAGE_DIR: ${STORAGE_DIR:-/storage}
+      DATABASE_URL: sqlite:////storage/shortsflow.db
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_DIR: /storage
+      LOCAL_BACKGROUND_DISPATCH: "false"
     volumes:
-      - ./backend:/app
-      - ./storage:${STORAGE_DIR:-/storage}
+      - ./shortsflow/backend:/app
+      - ./shortsflow/storage:/storage
     depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    command: celery -A app.workers.celery_app.celery_app beat --loglevel=info
+      - redis
+    command: celery -A app.workers.tasks.celery_app beat --loglevel=info
 
   frontend:
     build:
-      context: ./frontend
+      context: ./shortsflow/frontend
       dockerfile: Dockerfile
-    container_name: clipforge-frontend
-    env_file:
-      - .env
-    environment:
-      NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
-      INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:8000}
+    container_name: shortsflow-frontend
     ports:
-      - "3000:3000"
+      - "3010:3010"
+    environment:
+      VITE_API_URL: http://localhost:8010
     volumes:
-      - ./frontend:/app
+      - ./shortsflow/frontend:/app
       - /app/node_modules
     depends_on:
       - api
     command: npm run dev
-
-volumes:
-  postgres_data:
-  redis_data:

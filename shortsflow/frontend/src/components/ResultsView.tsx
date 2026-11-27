@@ -3,27 +3,32 @@ import {
   AlertTriangle,
   CalendarPlus,
   CheckCircle2,
+  Clock,
   Flame,
   Loader2,
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   Send,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   API_BASE,
+  clipCustomMoment,
   deleteClip,
   getJob,
   mediaUrl,
   rerenderClip,
   retryJob,
   scheduleOrPublishClip,
+  searchJobMoments,
   updateClip,
 } from '../api';
-import type { CaptionTemplateId, ClipRecord, JobRecord } from '../types';
+import type { CaptionTemplateId, ClipRecord, JobRecord, MomentSearchHit } from '../types';
 
 interface ResultsViewProps {
   jobId: string;
@@ -64,6 +69,50 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [scheduleMode, setScheduleMode] = useState<'schedule' | 'now'>('schedule');
   const [scheduleBusy, setScheduleBusy] = useState(false);
   const [scheduleErr, setScheduleErr] = useState<string | null>(null);
+
+  // Semantic Moment Search State (migrated from ClipForge)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searching, setSearching] = useState(false);
+  const [searchHits, setSearchHits] = useState<MomentSearchHit[]>([]);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [clippingHitIdx, setClippingHitIdx] = useState<number | null>(null);
+
+  const handleSearchMoments = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!searchQuery.trim()) return;
+    setSearching(true);
+    setSearchError(null);
+    try {
+      const res = await searchJobMoments(jobId, searchQuery.trim());
+      setSearchHits(res.hits);
+      if (res.hits.length === 0) {
+        setSearchError('No matching moments found in this video transcript.');
+      }
+    } catch (err: unknown) {
+      setSearchError(err instanceof Error ? err.message : 'Search failed');
+    } finally {
+      setSearching(false);
+    }
+  };
+
+  const handleClipSearchHit = async (hit: MomentSearchHit, idx: number) => {
+    setClippingHitIdx(idx);
+    try {
+      const newClip = await clipCustomMoment(jobId, {
+        start_sec: hit.start_sec,
+        end_sec: hit.end_sec,
+        hook_title: hit.suggested_title,
+        title: hit.suggested_title,
+        caption_template: job?.caption_template || 'hormozi',
+      });
+      setJob((prev) => (prev ? { ...prev, clips: [newClip, ...prev.clips] } : prev));
+      setSearchHits((prev) => prev.filter((_, i) => i !== idx));
+    } catch (err: unknown) {
+      setSearchError(err instanceof Error ? err.message : 'Failed to render moment clip');
+    } finally {
+      setClippingHitIdx(null);
+    }
+  };
 
   const load = async () => {
     try {
@@ -257,6 +306,93 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               <RotateCcw className={`h-3.5 w-3.5 ${retrying ? 'animate-spin' : ''}`} />
               Retry Stage
             </button>
+          </div>
+        )}
+      </div>
+
+      {/* Natural-Language Moment Search Card (Migrated from ClipForge) */}
+      <div className="rounded-2xl border border-outline-variant/20 bg-surface-container-low p-5 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Search className="h-4 w-4 text-primary" />
+            <span className="text-xs font-semibold text-on-surface">
+              Natural-Language Moment Search (Transcript Semantic AI)
+            </span>
+          </div>
+          <span className="text-[11px] text-on-surface-variant font-code">
+            Auto-Snaps to Sentence Pauses
+          </span>
+        </div>
+
+        <form onSubmit={handleSearchMoments} className="flex gap-2">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder='e.g., "Find where they discuss pricing" or "Clip the funniest reaction"'
+            className="flex-1 rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-4 py-2.5 text-xs text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={searching || !searchQuery.trim()}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-primary-container px-4 py-2.5 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+          >
+            {searching ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>Find & Clip Moment</span>
+          </button>
+        </form>
+
+        {searchError && (
+          <div className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 rounded-lg p-2.5">
+            {searchError}
+          </div>
+        )}
+
+        {searchHits.length > 0 && (
+          <div className="pt-2 space-y-2">
+            <span className="text-[11px] font-semibold text-tertiary">
+              Semantic Search Matches ({searchHits.length}):
+            </span>
+            <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {searchHits.map((hit, idx) => (
+                <div
+                  key={`hit-${idx}`}
+                  className="rounded-xl border border-outline-variant/25 bg-surface-container p-3 space-y-2 flex flex-col justify-between"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-code text-tertiary font-bold">
+                        {hit.relevance_pct}% Match
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-on-surface-variant font-code">
+                        <Clock className="h-3 w-3" />
+                        {Math.round(hit.start_sec)}s - {Math.round(hit.end_sec)}s ({Math.round(hit.duration)}s)
+                      </span>
+                    </div>
+                    <p className="text-xs text-on-surface-variant line-clamp-3 italic">
+                      "{hit.text}"
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={clippingHitIdx !== null}
+                    onClick={() => handleClipSearchHit(hit, idx)}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-surface-container-high hover:bg-primary-container hover:text-white py-1.5 text-[11px] font-semibold text-on-surface transition cursor-pointer"
+                  >
+                    {clippingHitIdx === idx ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3 text-primary" />
+                    )}
+                    <span>Clip this Moment (9:16)</span>
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
       </div>
