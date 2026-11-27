@@ -77,7 +77,8 @@ def find_next_available_slot(
     return now + timedelta(days=90)
 
 
-def build_oauth_flow(settings: Settings):
+def build_oauth_flow(settings: Settings, code_verifier: str | None = None, state: str | None = None):
+    """Build the OAuth flow. The callback must pass the same PKCE code_verifier (and state) the auth URL used."""
     if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
         raise ValueError("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set in .env for YouTube OAuth.")
     from google_auth_oauthlib.flow import Flow
@@ -91,10 +92,16 @@ def build_oauth_flow(settings: Settings):
             "redirect_uris": [settings.GOOGLE_REDIRECT_URI],
         }
     }
+    extra: dict = {}
+    if code_verifier:
+        extra["code_verifier"] = code_verifier
+    if state:
+        extra["state"] = state
     return Flow.from_client_config(
         client_config=client_config,
         scopes=YOUTUBE_SCOPES,
         redirect_uri=settings.GOOGLE_REDIRECT_URI,
+        **extra,
     )
 
 
@@ -149,6 +156,13 @@ def upload_short_to_youtube(
     desc_tags = " ".join(f"#{t}" for t in tags[:6])
     description = f"{(clip.description or '').strip()}\n\n{desc_tags}".strip()
 
+    # YouTube rejects a publishAt in the past; anything due within 2 minutes is published right away.
+    if publish_at is not None:
+        if publish_at.tzinfo is None:
+            publish_at = publish_at.replace(tzinfo=timezone.utc)
+        if publish_at <= datetime.now(timezone.utc) + timedelta(minutes=2):
+            publish_at = None
+
     status_body: dict = {
         "privacyStatus": "private" if publish_at else "public",
         "selfDeclaredMadeForKids": False,
@@ -180,3 +194,41 @@ def upload_short_to_youtube(
     clip.publish_error = None
     db.commit()
     return yt_id
+
+
+def publish_due_clips(db: Session, settings: Settings, horizon_hours: int = 24 * 30) -> int:
+    """
+    Upload clips that are SCHEDULED but not yet on YouTube (scheduled while YouTube was disconnected,
+    or auto-queued by Autopilot). YouTube holds them as private until publishAt, so anything inside
+    the horizon is uploaded now with its publish time. Failures are marked FAILED so they are not
+    retried forever; re-scheduling the clip queues it again.
+    """
+    if db.get(YouTubeToken, 1) is None:
+        return 0
+    horizon = datetime.now(timezone.utc) + timedelta(hours=horizon_hours)
+    pending = list(
+        db.scalars(
+            select(Clip)
+            .where(
+                Clip.publish_status == "SCHEDULED",
+                Clip.youtube_video_id.is_(None),
+                Clip.scheduled_at.is_not(None),
+                Clip.video_path.is_not(None),
+            )
+            .order_by(Clip.scheduled_at.asc())
+        )
+    )
+    uploaded = 0
+    for clip in pending:
+        when = clip.scheduled_at if clip.scheduled_at.tzinfo else clip.scheduled_at.replace(tzinfo=timezone.utc)
+        if when > horizon:
+            continue
+        try:
+            upload_short_to_youtube(db, settings, clip, publish_at=when)
+            uploaded += 1
+        except Exception as exc:
+            logger.warning("Scheduled upload failed for clip %s: %s", clip.id, exc)
+            clip.publish_status = "FAILED"
+            clip.publish_error = str(exc)[:1000]
+            db.commit()
+    return uploaded

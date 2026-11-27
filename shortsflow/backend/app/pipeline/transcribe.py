@@ -1,7 +1,10 @@
+from functools import lru_cache
 import logging
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import time
 
 import httpx
 from sqlalchemy import select
@@ -53,6 +56,61 @@ def _split_audio_for_groq(wav_path: Path, max_chunk_sec: int = 600) -> list[tupl
     return [(part, float(idx * max_chunk_sec)) for idx, part in enumerate(parts)]
 
 
+def _post_groq_chunk(client: httpx.Client, chunk_path: Path, api_key: str, language: str) -> dict:
+    """POST one audio chunk to Groq, retrying rate limits and transient server errors."""
+    # httpx needs a dict here (a list of tuples, as requests accepts, fails to encode at all);
+    # a list value sends the repeated timestamp_granularities[] field.
+    data: dict[str, str | list[str]] = {
+        "model": "whisper-large-v3-turbo",
+        "response_format": "verbose_json",
+        "timestamp_granularities[]": ["word", "segment"],
+    }
+    if language and language != "auto":
+        data["language"] = language
+    mime = "audio/mpeg" if chunk_path.suffix.lower() == ".mp3" else "audio/wav"
+
+    for attempt in range(4):
+        with chunk_path.open("rb") as f:
+            resp = client.post(
+                GROQ_TRANSCRIPTION_URL,
+                headers={"Authorization": f"Bearer {api_key}"},
+                data=data,
+                files={"file": (chunk_path.name, f, mime)},
+            )
+        if resp.status_code == 200:
+            return resp.json()
+        if resp.status_code in (429, 500, 502, 503, 504) and attempt < 3:
+            try:
+                wait = float(resp.headers.get("retry-after", ""))
+            except ValueError:
+                wait = 2.0 * (attempt + 1)
+            time.sleep(min(30.0, max(1.0, wait)))
+            continue
+        raise RuntimeError(f"Groq Whisper API error ({resp.status_code}): {resp.text[:300]}")
+    raise RuntimeError("Groq Whisper API kept failing after retries")
+
+
+def _collect_groq_payload(payload: dict, offset: float, all_words: list[dict], all_segments: list[dict]) -> None:
+    for w in payload.get("words") or []:
+        text = (w.get("word") or "").strip()
+        if not text:
+            continue
+        all_words.append({
+            "word": text,
+            "start": round(float(w["start"]) + offset, 3),
+            "end": round(float(w["end"]) + offset, 3),
+        })
+    for seg in payload.get("segments") or []:
+        seg_text = (seg.get("text") or "").strip()
+        if not seg_text:
+            continue
+        all_segments.append({
+            "start": round(float(seg["start"]) + offset, 3),
+            "end": round(float(seg["end"]) + offset, 3),
+            "text": seg_text,
+        })
+
+
 def transcribe_via_groq(
     wav_path: Path,
     api_key: str,
@@ -63,50 +121,18 @@ def transcribe_via_groq(
         raise ValueError("GROQ_API_KEY is required for Groq transcription.")
 
     chunks = _split_audio_for_groq(wav_path)
+    chunk_dir = chunks[0][0].parent if chunks and chunks[0][0] != wav_path else None
     all_words: list[dict] = []
     all_segments: list[dict] = []
 
-    with httpx.Client(timeout=180.0) as client:
-        for chunk_path, offset in chunks:
-            with chunk_path.open("rb") as f:
-                data = [
-                    ("model", "whisper-large-v3-turbo"),
-                    ("response_format", "verbose_json"),
-                    ("timestamp_granularities[]", "word"),
-                    ("timestamp_granularities[]", "segment"),
-                ]
-                if language and language != "auto":
-                    data.append(("language", language))
-
-                resp = client.post(
-                    GROQ_TRANSCRIPTION_URL,
-                    headers={"Authorization": f"Bearer {api_key}"},
-                    data=data,
-                    files={"file": (chunk_path.name, f, "audio/wav")},
-                )
-            if resp.status_code != 200:
-                raise RuntimeError(f"Groq Whisper API error ({resp.status_code}): {resp.text[:300]}")
-
-            payload = resp.json()
-            for w in payload.get("words") or []:
-                text = (w.get("word") or "").strip()
-                if not text:
-                    continue
-                all_words.append({
-                    "word": text,
-                    "start": round(float(w["start"]) + offset, 3),
-                    "end": round(float(w["end"]) + offset, 3),
-                })
-
-            for seg in payload.get("segments") or []:
-                seg_text = (seg.get("text") or "").strip()
-                if not seg_text:
-                    continue
-                all_segments.append({
-                    "start": round(float(seg["start"]) + offset, 3),
-                    "end": round(float(seg["end"]) + offset, 3),
-                    "text": seg_text,
-                })
+    try:
+        with httpx.Client(timeout=180.0) as client:
+            for chunk_path, offset in chunks:
+                payload = _post_groq_chunk(client, chunk_path, api_key, language)
+                _collect_groq_payload(payload, offset, all_words, all_segments)
+    finally:
+        if chunk_dir is not None:
+            shutil.rmtree(chunk_dir, ignore_errors=True)  # split chunks used to pile up in the temp folder
 
     if not all_words and all_segments:
         # Synthesize word timings evenly if Groq returned segments without words
@@ -125,15 +151,21 @@ def transcribe_via_groq(
     return all_words, all_segments
 
 
+@lru_cache(maxsize=2)
+def _load_whisper_model(model_name: str):
+    """Load faster-whisper once per process; it was reloaded from disk for every job."""
+    from faster_whisper import WhisperModel
+
+    return WhisperModel(model_name, device="cpu", compute_type="int8")
+
+
 def transcribe_via_local_whisper(
     wav_path: Path,
     model_name: str = "base",
     language: str = "en",
 ) -> tuple[list[dict], list[dict]]:
     """Fast local fallback using faster-whisper (int8, beam_size=1)."""
-    from faster_whisper import WhisperModel
-
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    model = _load_whisper_model(model_name)
     lang_arg = None if (not language or language == "auto") else language
     segments_iter, _ = model.transcribe(
         str(wav_path),

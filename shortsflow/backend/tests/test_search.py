@@ -1,7 +1,6 @@
 from app.services.search import (
     _hash_embed,
     cosine_similarity,
-    embed_texts,
     search_transcript_moments,
 )
 
@@ -63,3 +62,13 @@ def test_search_transcript_moments_finds_relevant_window():
     best_hit = hits[0]
     assert best_hit["score"] > 0
     assert "pricing" in best_hit["text"].lower() or "cost" in best_hit["text"].lower()
+
+
+def test_search_returns_nothing_for_unrelated_query():
+    segments = [
+        {"start": 0.0, "end": 10.0, "text": "The best way to grow tomatoes is plenty of sunlight and water."},
+        {"start": 10.0, "end": 20.0, "text": "Pruning the lower leaves keeps the plant healthy all summer."},
+    ]
+    assert search_transcript_moments([], segments, "cryptocurrency taxes", top_k=2) == []
+    hits = search_transcript_moments([], segments, "how to grow tomatoes", top_k=2)
+    assert hits and hits[0]["start_sec"] <= 10.0

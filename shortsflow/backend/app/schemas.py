@@ -30,15 +30,30 @@ class ClipUpdate(BaseModel):
 class ClipRerenderRequest(BaseModel):
     caption_template: CaptionTemplateId | None = None
     hook_title: str | None = None
-    reframe_mode: str = "single"  # single | split | gaming | sports | manual
-    subtitle_mode: str = "generate"  # original | replace | generate
+    reframe_mode: Literal["single", "split", "fit", "gaming", "sports", "manual"] = "single"
+    subtitle_mode: Literal["original", "replace", "generate"] = "generate"
     include_hook_banner: bool = False
-    manual_center_x: float = 0.5
+    manual_center_x: float = Field(default=0.5, ge=0.0, le=1.0)
 
 
 class ScheduleClipRequest(BaseModel):
     mode: Literal["now", "schedule"] = "schedule"
     scheduled_at: datetime | None = None
+
+
+HighlightColorId = Literal["yellow", "emerald", "violet", "cyan", "pink"]
+
+
+class BrandKit(BaseModel):
+    """Brand styling applied to every render (captions + optional watermark)."""
+    brandName: str = Field(default="", max_length=80)
+    primaryAccent: HighlightColorId = "yellow"
+    defaultTypeface: str = Field(default="", max_length=60)
+    defaultTextCase: Literal["uppercase", "title"] = "uppercase"
+    autoEmojis: bool = False
+    watermarkEnabled: bool = False
+    watermarkText: str = Field(default="", max_length=60)
+    safeZoneMarginPx: int = Field(default=64, ge=0, le=300)
 
 
 class AutomationSettingsUpdate(BaseModel):
@@ -51,6 +66,7 @@ class AutomationSettingsUpdate(BaseModel):
     default_caption_template: CaptionTemplateId | None = None
     default_language: str | None = None
     default_publish_hour: int | None = Field(default=None, ge=0, le=23)
+    brand_kit: BrandKit | None = None
 
 
 class AutomationSettingsOut(BaseModel):
@@ -63,6 +79,7 @@ class AutomationSettingsOut(BaseModel):
     default_caption_template: str
     default_language: str
     default_publish_hour: int
+    brand_kit: BrandKit | None = None
 
     model_config = {"from_attributes": True}
 
@@ -133,12 +150,13 @@ class StudioExportRequest(BaseModel):
     aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
     trim_start: float | None = None
     trim_end: float | None = None
-    reframe_mode: str = "auto-follow"  # auto-follow | split | manual
-    manual_center_x: float = 0.5
-    caption_preset: str = "hormozi"
+    reframe_mode: str = "auto-follow"  # auto-follow | split | fit | manual
+    manual_center_x: float = Field(default=0.5, ge=0.0, le=1.0)
+    caption_preset: CaptionTemplateId = "hormozi"
     burn_captions: bool = True
     subtitle_mode: str = "generate"  # original | replace | generate
     words: list[dict] | None = None
+    words_relative: bool = False  # True when `words` times are relative to the clip start (Studio editor)
     broll_items: list[dict] = Field(default_factory=list)
     sfx_markers: list[dict] = Field(default_factory=list)
 

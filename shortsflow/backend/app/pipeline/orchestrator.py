@@ -6,7 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import Clip, Job
+from app.models import AutomationSettings, Clip, Job
 from app.pipeline.audio import (
     compute_file_sha256,
     download_owned_url,
@@ -57,6 +57,44 @@ def _emit(
         publisher(job.id, payload)
 
 
+def load_brand_kit(db: Session) -> dict | None:
+    """The saved Brand Kit (None until the user saves one in the Brand Kit tab)."""
+    row = db.get(AutomationSettings, 1)
+    return dict(row.brand_kit) if row is not None and row.brand_kit else None
+
+
+def build_reframe_filter(
+    src_video: Path,
+    job: Job,
+    start_sec: float,
+    end_sec: float,
+    reframe_mode: str = "single",
+    manual_center_x: float = 0.5,
+    out_w: int = 1080,
+    out_h: int = 1920,
+) -> str:
+    """
+    FFmpeg video filter for a reframing layout:
+    - single / auto-follow / gaming / sports: face- and scene-aware tracking crop
+    - manual: fixed crop centred at manual_center_x (0..1)
+    - split: two-speaker stacked layout; fit: whole frame over a blurred fill (no face detection needed)
+    """
+    src_w = job.width or 1920
+    src_h = job.height or 1080
+    if reframe_mode in ("split", "fit"):
+        return build_ffmpeg_crop_filter(src_w, src_h, [], out_w=out_w, out_h=out_h, reframe_mode=reframe_mode)
+    if reframe_mode == "manual":
+        centers = [(0.0, max(0.0, min(1.0, float(manual_center_x))))]
+    else:
+        centers = detect_smoothed_crop_path(
+            video_path=src_video,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            sample_interval_sec=1.0,
+        )
+    return build_ffmpeg_crop_filter(src_w, src_h, centers, out_w=out_w, out_h=out_h)
+
+
 def rerender_clip_with_template(
     db: Session,
     settings: Settings,
@@ -70,24 +108,11 @@ def rerender_clip_with_template(
     """Re-render a single clip with scene-aware smart reframing and single clean subtitle track."""
     if not job.video_path:
         raise ValueError("Source video is missing.")
-    src_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+    src_video = settings.resolve_path(job.video_path)
     if not src_video.exists():
-        cand = Path("shortsflow") / "storage" / job.video_path
-        if cand.exists():
-            src_video = cand.resolve()
-    src_w = job.width or 1920
-    src_h = job.height or 1080
-    centers = detect_smoothed_crop_path(
-        video_path=src_video,
-        start_sec=clip.start_sec,
-        end_sec=clip.end_sec,
-        sample_interval_sec=1.0,
-    )
-    crop_filter = build_ffmpeg_crop_filter(
-        src_w=src_w,
-        src_h=src_h,
-        smoothed_centers=centers,
-        reframe_mode=reframe_mode,
+        raise FileNotFoundError(f"Source video missing on disk: {src_video}")
+    crop_filter = build_reframe_filter(
+        src_video, job, clip.start_sec, clip.end_sec, reframe_mode=reframe_mode, manual_center_x=manual_center_x
     )
     ass_text = build_ass_subtitles(
         words=list(clip.words or []),
@@ -97,6 +122,7 @@ def rerender_clip_with_template(
         template=clip.caption_template,
         subtitle_mode=subtitle_mode,
         include_hook_banner=include_hook_banner,
+        brand=load_brand_kit(db),
     )
     rel_mp4 = f"clips/{job.id}/{clip.id}.mp4"
     rel_jpg = f"clips/{job.id}/{clip.id}.jpg"
@@ -153,8 +179,10 @@ def run_job_pipeline(
         if not job.video_path:
             raise ValueError("Missing source video path.")
 
-        abs_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+        abs_video = settings.resolve_path(job.video_path)
         info = probe_video(abs_video)
+        if not info.has_audio:
+            raise ValueError("This video has no audio track, so there is nothing to transcribe or caption.")
         job.duration_sec = info.duration_sec
         job.width = info.width
         job.height = info.height
@@ -235,13 +263,14 @@ def run_job_pipeline(
         db.commit()
 
     def _run_render() -> None:
-        abs_video = Path(job.video_path) if Path(job.video_path or "").is_absolute() else (settings.storage_root / (job.video_path or ""))
+        abs_video = settings.resolve_path(job.video_path)
         clips = list(db.scalars(select(Clip).where(Clip.job_id == job.id).order_by(Clip.rank)))
         if not clips:
             return
 
         src_w = job.width or 1920
         src_h = job.height or 1080
+        brand = load_brand_kit(db)
         render_tasks: list[dict] = []
         for clip in clips:
             centers = detect_smoothed_crop_path(abs_video, clip.start_sec, clip.end_sec)
@@ -252,6 +281,7 @@ def run_job_pipeline(
                 clip_end_sec=clip.end_sec,
                 hook_title=clip.hook_title,
                 template=clip.caption_template,
+                brand=brand,
             )
             rel_mp4 = f"clips/{job.id}/{clip.id}.mp4"
             rel_jpg = f"clips/{job.id}/{clip.id}.jpg"

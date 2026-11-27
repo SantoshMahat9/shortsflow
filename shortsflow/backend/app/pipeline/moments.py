@@ -51,6 +51,25 @@ MOMENTS_TOOL = {
 }
 
 
+MOMENTS_SYSTEM_PROMPT = """You are a short-form video editor choosing clips from long videos for YouTube Shorts.
+
+A clip is worth posting when a viewer who has never seen the original video would watch it to the end:
+- The first sentence grabs attention on its own: a bold claim, a surprising number, a question, conflict,
+  or the start of a story. Never start mid-thought or on filler ("so", "um", "anyway", "like I said").
+- It is self-contained: no "as I said earlier" or references to things the viewer cannot see.
+- It pays off: it ends on the answer, punchline, reveal or conclusion, not halfway through the explanation.
+- It is dense: little dead air, tangents or repetition.
+
+Skip intros, sponsor reads, housekeeping ("like and subscribe") and outros.
+
+virality_score is your honest 1-100 estimate of how well the clip would hold a cold viewer. Spread scores out:
+90+ is rare and exceptional, 70-89 is solid, below 60 should usually not be picked at all.
+hook_title is 3-6 punchy words shown on screen in the first 3 seconds; it teases the payoff without giving it
+away and does not just repeat the first spoken line. title is under 90 characters, plain and specific (no
+clickbait the clip cannot deliver). description is 1-2 sentences. Give 3-5 relevant hashtags.
+reason is one sentence naming the hook and the payoff."""
+
+
 def split_transcript_windows(
     segments: list[dict],
     window_sec: float = 900.0,
@@ -173,14 +192,17 @@ def _call_claude_window(
 
     lines = [f"[{s['start']:.2f}-{s['end']:.2f}] {s['text']}" for s in window_segs]
     prompt = (
-        f"Select up to {num_clips} viral YouTube Shorts moments ({min_dur:.0f}s to {max_dur:.0f}s each) "
-        f"from this transcript window. Include a punchy 3-6 word hook_title for the first 3 seconds, "
-        f"a YouTube Shorts title, concise description, and 3-5 hashtags.\n\n" + "\n".join(lines)
+        f"Pick up to {num_clips} moments from this transcript that would work as standalone YouTube Shorts, "
+        f"each {min_dur:.0f}-{max_dur:.0f} seconds long.\n\n"
+        "Timestamps in [start-end] brackets are seconds in the full video; return start_sec/end_sec on that "
+        "same timeline, starting at the beginning of a sentence and ending after a complete thought.\n\n"
+        "<transcript>\n" + "\n".join(lines) + "\n</transcript>"
     )
     client = anthropic.Anthropic(api_key=api_key)
     resp = client.messages.create(
         model=model_name,
-        max_tokens=3072,
+        max_tokens=4096,
+        system=MOMENTS_SYSTEM_PROMPT,
         tools=[MOMENTS_TOOL],
         tool_choice={"type": "tool", "name": "submit_moments"},
         messages=[{"role": "user", "content": prompt}],
@@ -304,19 +326,5 @@ def find_moments_parallel(
             "virality_score": int(max(1, min(100, item.get("virality_score", 80)))),
             "hashtags": tags,
         })
-
-    # Boost moments overlapping audio excitement peaks or YouTube retention heatmaps
-    try:
-        from pathlib import Path
-        from app.services.audio_signals import detect_audio_excitement_peaks
-        # Attempt heuristic signal boost if wav file is accessible
-        if words and len(words) > 0:
-            for m in snapped:
-                # Bonus if hook title has high urgency words
-                urgent = any(kw in m.get("hook_title", "").lower() for kw in ["secret", "insane", "wait", "truth", "shock", "never", "watch"])
-                if urgent:
-                    m["virality_score"] = min(99, m["virality_score"] + 4)
-    except Exception:
-        pass
 
     return select_non_overlapping_moments(snapped, num_clips=num_clips)

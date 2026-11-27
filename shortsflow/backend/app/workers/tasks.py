@@ -27,7 +27,11 @@ celery_app.conf.update(
         "autopilot-folder-scan": {
             "task": "shortsflow.autopilot_tick",
             "schedule": 20.0,
-        }
+        },
+        "publish-due-clips": {
+            "task": "shortsflow.publish_due",
+            "schedule": 60.0,
+        },
     },
 )
 
@@ -67,5 +71,16 @@ def autopilot_tick_task() -> dict:
             return {"scanned": 0, "enabled": False}
         jobs = scan_watch_folder(db, settings, lambda jid: run_job_task.delay(jid))
         return {"scanned": len(jobs), "enabled": True}
+    finally:
+        db.close()
+
+
+@celery_app.task(name="shortsflow.publish_due")
+def publish_due_task() -> dict:
+    from app.services.youtube import publish_due_clips
+
+    db = SessionLocal()
+    try:
+        return {"uploaded": publish_due_clips(db, get_settings())}
     finally:
         db.close()

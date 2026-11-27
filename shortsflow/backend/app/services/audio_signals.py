@@ -1,7 +1,6 @@
 import json
 import logging
 from pathlib import Path
-import re
 import subprocess
 from typing import Any
 

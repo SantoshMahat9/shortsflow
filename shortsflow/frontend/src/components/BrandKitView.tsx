@@ -6,6 +6,8 @@ interface BrandKitViewProps {
   brandKit: BrandKitConfig;
   onUpdateBrandKit: (next: BrandKitConfig) => void;
   onApplyToAllClips: () => void;
+  /** Backend save status shown under the title. */
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
 }
 
 const HIGHLIGHT_OPTIONS: { id: HighlightColor; label: string; cls: string }[] = [
@@ -20,6 +22,7 @@ export const BrandKitView: React.FC<BrandKitViewProps> = ({
   brandKit,
   onUpdateBrandKit,
   onApplyToAllClips,
+  saveStatus = 'idle',
 }) => {
   return (
     <div className="max-w-5xl mx-auto p-6 lg:p-8 flex flex-col gap-6">
@@ -29,7 +32,12 @@ export const BrandKitView: React.FC<BrandKitViewProps> = ({
             Brand Kit
           </h1>
           <p className="text-[14px] text-[#ccc3d8] mt-1">
-            Standardize studio typography, keyword highlights, watermark overlays, and safe-zone boundaries.
+            Saved automatically and applied to every new clip, re-render and Studio export.
+          </p>
+          <p className="text-[12px] mt-1 font-mono">
+            {saveStatus === 'saving' && <span className="text-[#958da1]">Saving...</span>}
+            {saveStatus === 'saved' && <span className="text-[#4edea3]">Saved</span>}
+            {saveStatus === 'error' && <span className="text-red-400">Could not save; check that the backend is running</span>}
           </p>
         </div>
 
@@ -79,11 +87,15 @@ export const BrandKitView: React.FC<BrandKitViewProps> = ({
                 }
                 className="px-3 py-2 rounded-lg bg-[#0e0e10] text-[#e5e1e4] text-[13px] ring-1 ring-[#4a4455]/35 focus:outline-none focus:ring-[#d2bbff]"
               >
+                <option value="">Template default (DejaVu Sans)</option>
                 <option>Plus Jakarta Sans</option>
                 <option>Montserrat Black</option>
                 <option>Beast Bold</option>
                 <option>Futura Heavy</option>
               </select>
+              <span className="text-[11px] text-[#958da1]">
+                The font must be installed on the machine running the backend, or captions fall back to a system font.
+              </span>
             </div>
           </div>
 

@@ -10,7 +10,34 @@ import type {
   YouTubeStatus,
 } from './types';
 
+export type ReframeLayout = 'single' | 'split' | 'fit' | 'manual';
+
 export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8010';
+
+/**
+ * Throw an Error carrying the backend's message. FastAPI sends `detail` as a string for HTTPException
+ * but as a list of {loc, msg} objects for validation errors, which used to surface as "[object Object]".
+ */
+async function throwApiError(res: Response, fallback: string): Promise<never> {
+  let message = fallback;
+  try {
+    const body = await res.json();
+    const detail = body?.detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      message = detail;
+    } else if (Array.isArray(detail) && detail.length > 0) {
+      message = detail
+        .map((d: { loc?: unknown[]; msg?: string }) => {
+          const field = Array.isArray(d.loc) ? d.loc.filter((x) => x !== 'body').join('.') : '';
+          return field ? `${field}: ${d.msg ?? 'invalid'}` : d.msg ?? 'invalid';
+        })
+        .join('; ');
+    }
+  } catch {
+    // non-JSON error body: keep the fallback
+  }
+  throw new Error(`${message} (HTTP ${res.status})`);
+}
 
 export function mediaUrl(relPath: string | null | undefined): string {
   if (!relPath) return '';
@@ -29,13 +56,13 @@ export async function getHealth(): Promise<HealthInfo | null> {
 
 export async function listJobs(): Promise<JobRecord[]> {
   const res = await fetch(`${API_BASE}/api/jobs`);
-  if (!res.ok) throw new Error('Failed to load jobs');
+  if (!res.ok) await throwApiError(res, 'Failed to load jobs');
   return res.json();
 }
 
 export async function getJob(jobId: string): Promise<JobRecord> {
   const res = await fetch(`${API_BASE}/api/jobs/${jobId}`);
-  if (!res.ok) throw new Error('Job not found');
+  if (!res.ok) await throwApiError(res, 'Job not found');
   return res.json();
 }
 
@@ -56,10 +83,7 @@ export async function uploadVideoJob(params: {
   form.append('rights_confirmed', String(params.rightsConfirmed));
 
   const res = await fetch(`${API_BASE}/api/jobs/upload`, { method: 'POST', body: form });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Upload failed' }));
-    throw new Error(err.detail || 'Upload failed');
-  }
+  if (!res.ok) await throwApiError(res, 'Upload failed');
   return res.json();
 }
 
@@ -85,16 +109,13 @@ export async function createJobFromPathOrUrl(params: {
       language: params.language,
     }),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Failed to create job' }));
-    throw new Error(err.detail || 'Failed to create job');
-  }
+  if (!res.ok) await throwApiError(res, 'Failed to create job');
   return res.json();
 }
 
 export async function retryJob(jobId: string): Promise<JobRecord> {
   const res = await fetch(`${API_BASE}/api/jobs/${jobId}/retry`, { method: 'POST' });
-  if (!res.ok) throw new Error('Retry failed');
+  if (!res.ok) await throwApiError(res, 'Retry failed');
   return res.json();
 }
 
@@ -107,7 +128,7 @@ export async function updateClip(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
-  if (!res.ok) throw new Error('Failed to update clip');
+  if (!res.ok) await throwApiError(res, 'Failed to update clip');
   return res.json();
 }
 
@@ -116,7 +137,7 @@ export async function rerenderClip(
   options?: {
     caption_template?: CaptionTemplateId;
     hook_title?: string;
-    reframe_mode?: 'single' | 'split' | 'gaming' | 'sports' | 'manual';
+    reframe_mode?: ReframeLayout;
     subtitle_mode?: 'original' | 'replace' | 'generate';
     include_hook_banner?: boolean;
     manual_center_x?: number;
@@ -127,21 +148,18 @@ export async function rerenderClip(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options || {}),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Re-render failed' }));
-    throw new Error(err.detail || 'Re-render failed');
-  }
+  if (!res.ok) await throwApiError(res, 'Re-render failed');
   return res.json();
 }
 
 export async function deleteClip(clipId: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/clips/${clipId}`, { method: 'DELETE' });
-  if (!res.ok) throw new Error('Failed to delete clip');
+  if (!res.ok) await throwApiError(res, 'Failed to delete clip');
 }
 
 export async function getClip(clipId: string): Promise<ClipRecord> {
   const res = await fetch(`${API_BASE}/api/clips/${clipId}`);
-  if (!res.ok) throw new Error('Failed to load clip');
+  if (!res.ok) await throwApiError(res, 'Failed to load clip');
   return res.json();
 }
 
@@ -161,10 +179,7 @@ export async function saveClipEditorState(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Failed to save editor state' }));
-    throw new Error(err.detail || 'Failed to save editor state');
-  }
+  if (!res.ok) await throwApiError(res, 'Failed to save editor state');
   return res.json();
 }
 
@@ -178,7 +193,7 @@ export async function detectSilence(
   clipId: string
 ): Promise<{ silence_intervals: SilenceInterval[]; total_silence_sec: number }> {
   const res = await fetch(`${API_BASE}/api/clips/${clipId}/detect-silence`, { method: 'POST' });
-  if (!res.ok) throw new Error('Silence detection failed');
+  if (!res.ok) await throwApiError(res, 'Silence detection failed');
   return res.json();
 }
 
@@ -188,19 +203,17 @@ export interface StudioExportOptions {
   aspect_ratio?: '9:16' | '1:1' | '16:9';
   trim_start?: number;
   trim_end?: number;
-  reframe_mode?: 'auto-follow' | 'split' | 'manual';
+  reframe_mode?: 'auto-follow' | 'split' | 'fit' | 'manual';
   manual_center_x?: number;
   caption_preset?: CaptionTemplateId;
   burn_captions?: boolean;
   subtitle_mode?: 'original' | 'replace' | 'generate';
-  typeface?: string;
-  text_case?: string;
-  keyword_highlight?: string;
-  words?: unknown[];
-  broll_items?: unknown[];
-  sfx_markers?: unknown[];
-  broll?: unknown[];
-  sfx?: unknown[];
+  /** Edited transcript words; set words_relative when times are relative to the clip start. */
+  words?: { word: string; start: number; end: number }[];
+  words_relative?: boolean;
+  /** imageUrl must be an /api/media/... URL (uploaded B-roll); other URLs are skipped by the renderer. */
+  broll_items?: { imageUrl: string; start: number; duration: number; label?: string }[];
+  sfx_markers?: { type: string; time: number }[];
 }
 
 export interface StudioExportResult {
@@ -223,10 +236,7 @@ export async function exportStudioClip(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Studio export failed' }));
-    throw new Error(err.detail || 'Studio export failed');
-  }
+  if (!res.ok) await throwApiError(res, 'Studio export failed');
   return res.json();
 }
 
@@ -234,10 +244,7 @@ export async function uploadBrollFile(file: File): Promise<{ media_url: string; 
   const form = new FormData();
   form.append('file', file);
   const res = await fetch(`${API_BASE}/api/upload-broll`, { method: 'POST', body: form });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'B-Roll upload failed' }));
-    throw new Error(err.detail || 'B-Roll upload failed');
-  }
+  if (!res.ok) await throwApiError(res, 'B-Roll upload failed');
   return res.json();
 }
 
@@ -245,7 +252,7 @@ export async function uploadBrollFile(file: File): Promise<{ media_url: string; 
 
 export async function getAutomationSettings(): Promise<AutomationSettings> {
   const res = await fetch(`${API_BASE}/api/settings`);
-  if (!res.ok) throw new Error('Failed to load settings');
+  if (!res.ok) await throwApiError(res, 'Failed to load settings');
   return res.json();
 }
 
@@ -257,13 +264,13 @@ export async function updateAutomationSettings(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
   });
-  if (!res.ok) throw new Error('Failed to update settings');
+  if (!res.ok) await throwApiError(res, 'Failed to update settings');
   return res.json();
 }
 
 export async function listScheduledClips(): Promise<ClipRecord[]> {
   const res = await fetch(`${API_BASE}/api/schedule`);
-  if (!res.ok) throw new Error('Failed to load schedule');
+  if (!res.ok) await throwApiError(res, 'Failed to load schedule');
   return res.json();
 }
 
@@ -280,25 +287,19 @@ export async function scheduleOrPublishClip(
       scheduled_at: scheduledAt || null,
     }),
   });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'Schedule failed' }));
-    throw new Error(err.detail || 'Schedule failed');
-  }
+  if (!res.ok) await throwApiError(res, 'Schedule failed');
   return res.json();
 }
 
 export async function getYouTubeStatus(): Promise<YouTubeStatus> {
   const res = await fetch(`${API_BASE}/api/youtube/status`);
-  if (!res.ok) throw new Error('Failed to check YouTube status');
+  if (!res.ok) await throwApiError(res, 'Failed to check YouTube status');
   return res.json();
 }
 
 export async function getYouTubeAuthUrl(): Promise<string> {
   const res = await fetch(`${API_BASE}/api/youtube/auth-url`);
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: 'OAuth not configured' }));
-    throw new Error(err.detail || 'OAuth not configured');
-  }
+  if (!res.ok) await throwApiError(res, 'OAuth not configured');
   const data = await res.json();
   return data.auth_url;
 }
@@ -317,7 +318,7 @@ export async function listAutopilotRuns(): Promise<AutopilotRun[]> {
 
 export async function scanAutopilotFolder(): Promise<JobRecord[]> {
   const res = await fetch(`${API_BASE}/api/autopilot/scan`, { method: 'POST' });
-  if (!res.ok) throw new Error('Autopilot scan failed');
+  if (!res.ok) await throwApiError(res, 'Autopilot scan failed');
   return res.json();
 }
 
@@ -333,7 +334,7 @@ export async function searchJobMoments(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, top_k: topK }),
   });
-  if (!res.ok) throw new Error('Semantic moment search failed');
+  if (!res.ok) await throwApiError(res, 'Semantic moment search failed');
   return res.json();
 }
 
@@ -352,6 +353,6 @@ export async function clipCustomMoment(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error('Failed to generate custom moment clip');
+  if (!res.ok) await throwApiError(res, 'Failed to generate custom moment clip');
   return res.json();
 }

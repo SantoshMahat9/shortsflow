@@ -1,10 +1,8 @@
 import math
 from pathlib import Path
 import struct
-import subprocess
 import wave
 
-from app.pipeline.audio import resolve_ffmpeg_binaries
 
 
 def generate_sfx_wav(sfx_type: str, out_path: Path) -> Path:

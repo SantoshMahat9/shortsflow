@@ -11,13 +11,21 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { ClipData } from '../types/studio';
-import { exportStudioClip, mediaUrl, StudioExportResult } from '../api';
+import { API_BASE, exportStudioClip, StudioExportResult } from '../api';
+import type { CaptionTemplateId } from '../types';
 
 interface ExportModalProps {
   isOpen: boolean;
   clip: ClipData;
   onCompleteRender: (minutesUsed: number) => void;
   onClose: () => void;
+}
+
+/** Studio preset names ("Hormozi Bold", "Clean Studio") -> backend caption template id. */
+function captionTemplateFor(presetName: string): CaptionTemplateId {
+  const name = (presetName || '').toLowerCase();
+  const ids: CaptionTemplateId[] = ['hormozi', 'karaoke', 'beast', 'box', 'clean'];
+  return ids.find((id) => name.includes(id)) ?? 'hormozi';
 }
 
 function toSrtTime(sec: number): string {
@@ -91,17 +99,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         resolution,
         fps: Number(fps),
         burn_captions: burnCaptions,
-        typeface: clip.typeface,
-        text_case: clip.textCase,
-        keyword_highlight: clip.keywordHighlight,
         trim_start: clip.trimStart,
         trim_end: clip.trimEnd,
-        sfx: clip.sfxMarkers.map((s) => ({ type: s.type, time: s.time, volume: 0.85 })),
-        broll: clip.brollItems.map((b) => ({
+        reframe_mode: clip.reframeMode,
+        caption_preset: captionTemplateFor(clip.presetName),
+        // Edited transcript (spelling fixes, removed fillers) so the export matches the editor.
+        words: clip.segments.flatMap((seg) =>
+          seg.words.map((w) => ({ word: w.text, start: w.start, end: w.end }))
+        ),
+        words_relative: true,
+        sfx_markers: clip.sfxMarkers.map((s) => ({ type: s.type, time: s.time })),
+        broll_items: clip.brollItems.map((b) => ({
           label: b.label,
           start: b.start,
           duration: b.duration,
-          url: b.imageUrl,
+          imageUrl: b.imageUrl,
         })),
       });
 
@@ -312,7 +324,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
               {exportResult?.video_url && (
                 <a
-                  href={mediaUrl(exportResult.video_url)}
+                  href={`${API_BASE}${exportResult.video_url}?download=${encodeURIComponent(`shortsflow-clip-${clip.number}.mp4`)}`}
                   download={`shortsflow-clip-${clip.number}.mp4`}
                   target="_blank"
                   rel="noreferrer"

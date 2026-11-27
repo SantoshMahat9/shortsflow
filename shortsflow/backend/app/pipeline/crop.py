@@ -294,18 +294,29 @@ def build_ffmpeg_crop_filter(
     Build FFmpeg crop + scale filter string from smoothed crop keyframes.
     Supports Single Speaker, Two-Speaker Split, Gaming, Sports, and Manual.
     """
+    # The returned graph has exactly one unlabeled input and output, so it works both as `-vf`
+    # and after a `[0:v]` label inside `-filter_complex`, and callers may append `,ass=...`.
     if reframe_mode == "split":
-        # Two-Speaker Split Layout:
-        # Host 1 cropped to top 1080x960, Host 2 cropped to bottom 1080x960, stacked vertically
+        # Two-speaker split: left half of the frame on top, right half below.
+        half_h = (out_h // 2) - ((out_h // 2) % 2)
         split_h = src_h - (src_h % 2)
-        split_w = int(round(split_h * (1080.0 / 960.0)))
+        split_w = int(round(split_h * (out_w / float(half_h))))
         split_w = min(src_w - (src_w % 2), split_w - (split_w % 2))
-        x_left = 0
         x_right = max(0, src_w - split_w)
         return (
-            f"[0:v]crop={split_w}:{split_h}:{x_left}:0,scale={out_w}:960:flags=bilinear[top];"
-            f"[0:v]crop={split_w}:{split_h}:{x_right}:0,scale={out_w}:960:flags=bilinear[bot];"
-            f"[top][bot]vstack=inputs=2,setsar=1"
+            f"split=2[sf_l][sf_r];"
+            f"[sf_l]crop={split_w}:{split_h}:0:0,scale={out_w}:{half_h}:flags=bilinear[sf_top];"
+            f"[sf_r]crop={split_w}:{split_h}:{x_right}:0,scale={out_w}:{half_h}:flags=bilinear[sf_bot];"
+            f"[sf_top][sf_bot]vstack=inputs=2,scale={out_w}:{out_h},setsar=1"
+        )
+
+    if reframe_mode == "fit":
+        # Whole frame visible (screens, gameplay, slides) over a blurred fill of itself.
+        return (
+            f"split=2[sf_bg][sf_fg];"
+            f"[sf_bg]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},boxblur=20:2[sf_bgb];"
+            f"[sf_fg]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[sf_fgs];"
+            f"[sf_bgb][sf_fgs]overlay=(W-w)/2:(H-h)/2,setsar=1"
         )
 
     if not smoothed_centers:
@@ -340,22 +351,23 @@ def build_ffmpeg_crop_filter(
     if len(xs) <= 1 or max(xs) == min(xs):
         return f"crop={crop_w}:{crop_h}:{xs[0]}:{y_off},scale={out_w}:{out_h}:flags=bilinear,setsar=1"
 
-    # Piecewise interpolation expression over t (relative clip seconds)
-    expr_parts: list[str] = []
-    for idx in range(len(smoothed_centers) - 1):
-        t0, cx0 = smoothed_centers[idx]
-        t1, cx1 = smoothed_centers[idx + 1]
-        x0 = _x_off_for_norm(cx0)
-        x1 = _x_off_for_norm(cx1)
-        dt = max(0.05, t1 - t0)
-
-        # If sudden jump between adjacent samples (>160px), treat as clean cut (step) rather than dragging lerp
-        if abs(x1 - x0) > 160:
-            lerp = f"{x1}"
+    # Piecewise expression over t (clip-relative seconds), written as a FLAT sum of half-open windows:
+    #   lt(t,T0)*X0 + gte(t,T0)*lt(t,T1)*(lerp) + ... + gte(t,Tn)*Xn
+    # The old nested if(...if(...)) form hit FFmpeg's expression depth limit (~100 levels), so face-tracked
+    # clips longer than ~100s (one keyframe per second) failed to render. A flat sum has constant depth.
+    keyframes = sorted(
+        ((round(float(t), 2), _x_off_for_norm(cx)) for t, cx in smoothed_centers), key=lambda k: k[0]
+    )
+    terms: list[str] = [f"lt(t,{keyframes[0][0]:.2f})*{keyframes[0][1]}"]
+    for (t0, x0), (t1, x1) in zip(keyframes, keyframes[1:]):
+        if t1 <= t0:
+            continue
+        # A sudden jump between adjacent samples (>160px) is a cut: step to the new framing, don't pan.
+        if x1 == x0 or abs(x1 - x0) > 160:
+            value = f"{x1 if abs(x1 - x0) > 160 else x0}"
         else:
-            lerp = f"({x0}+({x1}-{x0})*(t-{t0:.2f})/{dt:.2f})"
-        expr_parts.append(f"if(between(t,{t0:.2f},{t1:.2f}),{lerp},")
-
-    last_x = xs[-1]
-    x_expr = "".join(expr_parts) + str(last_x) + (")" * len(expr_parts))
+            value = f"({x0}+({x1 - x0})*(t-{t0:.2f})/{(t1 - t0):.2f})"
+        terms.append(f"gte(t,{t0:.2f})*lt(t,{t1:.2f})*{value}")
+    terms.append(f"gte(t,{keyframes[-1][0]:.2f})*{keyframes[-1][1]}")
+    x_expr = "+".join(terms)
     return f"crop={crop_w}:{crop_h}:'{x_expr}':{y_off},scale={out_w}:{out_h}:flags=bilinear,setsar=1"

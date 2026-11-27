@@ -2,7 +2,6 @@ from pathlib import Path
 import wave
 
 from app.services.sfx import generate_sfx_wav
-from app.services.silence import detect_silence_intervals
 
 
 def test_generate_sfx_wav_all_types(tmp_path: Path):

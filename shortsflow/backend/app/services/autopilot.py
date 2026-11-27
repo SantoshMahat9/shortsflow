@@ -1,6 +1,7 @@
 from collections.abc import Callable
 import logging
 from pathlib import Path
+import time
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -11,6 +12,8 @@ from app.services.youtube import find_next_available_slot, get_or_create_setting
 
 logger = logging.getLogger(__name__)
 WATCH_EXTS = {".mp4", ".mov", ".webm"}
+# A file modified this recently may still be copying/downloading into the watch folder.
+SETTLE_SECONDS = 20.0
 
 
 def scan_watch_folder(
@@ -35,6 +38,12 @@ def scan_watch_folder(
         abs_str = str(entry.resolve())
         if abs_str in existing_paths:
             continue
+        try:
+            stat = entry.stat()
+        except OSError:
+            continue
+        if stat.st_size == 0 or (time.time() - stat.st_mtime) < SETTLE_SECONDS:
+            continue  # picked up on a later scan once the copy has finished
 
         job = Job(
             title=entry.stem,

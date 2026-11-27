@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
-from unittest.mock import patch
+import os
+import time
 
 from fastapi import HTTPException
 import pytest
@@ -66,6 +67,11 @@ def test_autopilot_watch_folder_and_review_first_toggle(tmp_path):
             db=db,
             settings=settings,
         )
+        # A file that was just written may still be copying: it is left for a later scan.
+        assert scan_watch_folder(db, settings, lambda jid: dispatched.append(jid)) == []
+        old = time.time() - 120
+        os.utime(sample, (old, old))
+
         jobs = scan_watch_folder(db, settings, lambda jid: dispatched.append(jid))
         assert len(jobs) == 1
         assert len(dispatched) == 1

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import {
   createJobFromPathOrUrl,
@@ -6,6 +6,7 @@ import {
   getHealth,
   listJobs,
   mediaUrl,
+  updateAutomationSettings,
   uploadVideoJob,
 } from './api';
 import { AutopilotView } from './components/AutopilotView';
@@ -283,9 +284,32 @@ export default function App() {
 
   useEffect(() => {
     getHealth().then(setHealth);
-    getAutomationSettings().then(setAutoSettings).catch(() => {});
+    getAutomationSettings()
+      .then((cfg) => {
+        setAutoSettings(cfg);
+        if (cfg.brand_kit) setBrandKit({ ...INITIAL_BRAND_KIT, ...cfg.brand_kit });
+      })
+      .catch(() => {});
     refreshJobs();
   }, []);
+
+  // Brand Kit edits are saved to the backend (debounced) so renders use them and they survive reloads.
+  const [brandKitSave, setBrandKitSave] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const brandKitTimer = useRef<number | undefined>(undefined);
+  const handleUpdateBrandKit = (next: BrandKitConfig) => {
+    setBrandKit(next);
+    setBrandKitSave('saving');
+    window.clearTimeout(brandKitTimer.current);
+    brandKitTimer.current = window.setTimeout(async () => {
+      try {
+        const cfg = await updateAutomationSettings({ brand_kit: next });
+        setAutoSettings(cfg);
+        setBrandKitSave('saved');
+      } catch {
+        setBrandKitSave('error');
+      }
+    }, 600);
+  };
 
   const totalClips = jobs.reduce((acc, j) => acc + j.clips.length, 0);
 
@@ -381,8 +405,9 @@ export default function App() {
           {activeTab === 'brandkit' && (
             <BrandKitView
               brandKit={brandKit}
-              onUpdateBrandKit={(next) => setBrandKit(next)}
+              onUpdateBrandKit={handleUpdateBrandKit}
               onApplyToAllClips={handleSyncBrandKit}
+              saveStatus={brandKitSave}
             />
           )}
 

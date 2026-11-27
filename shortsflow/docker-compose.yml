@@ -16,6 +16,7 @@ services:
       DATABASE_URL: sqlite:////storage/shortsflow.db
       REDIS_URL: redis://redis:6379/0
       STORAGE_DIR: /storage
+      WATCH_DIR: /storage/watch
       LOCAL_BACKGROUND_DISPATCH: "false"
     ports:
       - "8010:8010"
@@ -37,6 +38,7 @@ services:
       DATABASE_URL: sqlite:////storage/shortsflow.db
       REDIS_URL: redis://redis:6379/0
       STORAGE_DIR: /storage
+      WATCH_DIR: /storage/watch
       LOCAL_BACKGROUND_DISPATCH: "false"
     volumes:
       - ./backend:/app
@@ -56,6 +58,7 @@ services:
       DATABASE_URL: sqlite:////storage/shortsflow.db
       REDIS_URL: redis://redis:6379/0
       STORAGE_DIR: /storage
+      WATCH_DIR: /storage/watch
       LOCAL_BACKGROUND_DISPATCH: "false"
     volumes:
       - ./backend:/app

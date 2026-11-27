@@ -1,18 +1,19 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import html
 import json
 import logging
 from pathlib import Path
 import shutil
+import secrets
 import threading
-import time
 from typing import AsyncGenerator
+import uuid
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
-import redis.asyncio as aioredis
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 from sse_starlette.sse import EventSourceResponse
@@ -21,9 +22,13 @@ from app.config import Settings, get_settings
 from app.database import SessionLocal, get_db, init_db
 from app.models import AutopilotRun, Clip, Job, TranscriptCache, YouTubeToken
 from app.pipeline.captions import CAPTION_PRESETS, build_ass_subtitles
-from app.pipeline.crop import build_ffmpeg_crop_filter, detect_smoothed_crop_path
-from app.pipeline.orchestrator import rerender_clip_with_template, run_job_pipeline
-from app.pipeline.render import render_studio_clip
+from app.pipeline.orchestrator import (
+    build_reframe_filter,
+    load_brand_kit,
+    rerender_clip_with_template,
+    run_job_pipeline,
+)
+from app.pipeline.render import output_dimensions, render_studio_clip
 from app.schemas import (
     AutomationSettingsOut,
     AutomationSettingsUpdate,
@@ -52,12 +57,19 @@ from app.services.youtube import (
     count_posts_on_date,
     get_or_create_settings,
     get_youtube_connection_status,
+    publish_due_clips,
     upload_short_to_youtube,
 )
 from app.workers.tasks import run_job_task
 
 logger = logging.getLogger(__name__)
 ALLOWED_EXTS = {".mp4", ".mov", ".webm"}
+BROLL_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".mp4", ".mov", ".webm"}
+# Only these storage sub-folders are served by /api/media. The storage root also holds
+# shortsflow.db (YouTube OAuth tokens), so it must never be served wholesale.
+MEDIA_DIRS = {"clips", "broll", "jobs"}
+MEDIA_BLOCKED_SUFFIXES = {".db", ".sqlite", ".sqlite3", ".db-journal", ".wal", ".env", ".json", ".ass"}
+# OAuth `state` -> PKCE code_verifier for in-flight YouTube connections (single-process local app).
 _oauth_states: dict[str, str] = {}
 
 
@@ -79,7 +91,9 @@ def _dispatch_job(job_id: str, start_stage: str | None = None) -> None:
 
 def _autopilot_loop(stop_event: threading.Event) -> None:
     """Lightweight watched-folder poller when running in local dev mode."""
+    tick = 0
     while not stop_event.wait(15.0):
+        tick += 1
         cfg = get_settings()
         if not cfg.LOCAL_BACKGROUND_DISPATCH:
             continue
@@ -88,8 +102,10 @@ def _autopilot_loop(stop_event: threading.Event) -> None:
             auto = get_or_create_settings(db, cfg)
             if auto.autopilot_enabled:
                 scan_watch_folder(db, cfg, lambda jid: _dispatch_job(jid))
+            if tick % 4 == 0:  # about once a minute: upload scheduled clips to YouTube
+                publish_due_clips(db, cfg)
         except Exception as exc:
-            logger.debug("Autopilot loop tick error: %s", exc)
+            logger.warning("Background loop tick error: %s", exc)
         finally:
             db.close()
 
@@ -362,11 +378,9 @@ def detect_clip_silence(
     if not job or not job.video_path:
         raise HTTPException(status_code=404, detail="Job or video not found")
 
-    src_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+    src_video = settings.resolve_path(job.video_path)
     if not src_video.exists():
-        alt = Path("shortsflow") / "storage" / job.video_path
-        if alt.exists():
-            src_video = alt.resolve()
+        raise HTTPException(status_code=404, detail="Source video is no longer on disk")
 
     intervals, total_sec = detect_silence_intervals(
         video_or_audio_path=src_video,
@@ -393,31 +407,33 @@ def export_studio_clip(
     if not job or not job.video_path:
         raise HTTPException(status_code=404, detail="Job or source video not found")
 
-    src_video = Path(job.video_path) if Path(job.video_path).is_absolute() else (settings.storage_root / job.video_path)
+    src_video = settings.resolve_path(job.video_path)
     if not src_video.exists():
-        alt = Path("shortsflow") / "storage" / job.video_path
-        if alt.exists():
-            src_video = alt.resolve()
+        raise HTTPException(status_code=404, detail="Source video is no longer on disk")
 
-    src_w = job.width or 1920
-    src_h = job.height or 1080
-
-    centers = detect_smoothed_crop_path(
-        video_path=src_video,
-        start_sec=clip.start_sec,
-        end_sec=clip.end_sec,
-        sample_interval_sec=1.0,
-    )
-    crop_filter = build_ffmpeg_crop_filter(
-        src_w=src_w,
-        src_h=src_h,
-        smoothed_centers=centers,
-        reframe_mode=payload.reframe_mode,
+    out_w, out_h = output_dimensions(payload.resolution, payload.aspect_ratio)
+    # Split stacks two 9:16-ish halves; for square/landscape output fall back to the full-frame fit layout.
+    reframe = payload.reframe_mode
+    if reframe == "split" and payload.aspect_ratio != "9:16":
+        reframe = "fit"
+    crop_filter = build_reframe_filter(
+        src_video, job, clip.start_sec, clip.end_sec,
+        reframe_mode=reframe, manual_center_x=payload.manual_center_x, out_w=out_w, out_h=out_h,
     )
 
-    words_to_use = payload.words if payload.words is not None else list(clip.words or [])
+    if payload.words is not None:
+        # Studio sends edited words relative to the clip start; captions expect source-video time.
+        offset = clip.start_sec if payload.words_relative else 0.0
+        words_to_use = [
+            {**w, "word": str(w.get("word") or w.get("text") or ""),
+             "start": float(w.get("start", 0.0)) + offset, "end": float(w.get("end", 0.0)) + offset}
+            for w in payload.words
+        ]
+    else:
+        words_to_use = list(clip.words or [])
     ass_text = ""
     if payload.burn_captions:
+        # Keep the subtitle canvas the same shape as the output (1080 wide) so text is never stretched.
         ass_text = build_ass_subtitles(
             words=words_to_use,
             clip_start_sec=clip.start_sec,
@@ -426,6 +442,9 @@ def export_studio_clip(
             template=payload.caption_preset,
             subtitle_mode=payload.subtitle_mode,
             include_hook_banner=False,
+            play_res_x=1080,
+            play_res_y=int(round(1080 * out_h / out_w)),
+            brand=load_brand_kit(db),
         )
 
     out_name = f"{clip.id}_studio_{payload.resolution}_{payload.fps}fps.mp4"
@@ -452,6 +471,7 @@ def export_studio_clip(
         burn_captions=payload.burn_captions,
         broll_items=payload.broll_items,
         sfx_markers=payload.sfx_markers,
+        storage_root=settings.storage_root,
     )
 
     clip.video_path = rel_mp4
@@ -477,9 +497,11 @@ async def upload_broll_file(
     file: UploadFile = File(...),
     settings: Settings = Depends(get_settings),
 ) -> dict:
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in BROLL_EXTS:
+        raise HTTPException(status_code=400, detail="B-roll must be an image (JPG, PNG, WEBP, GIF) or video (MP4, MOV, WEBM).")
     broll_dir = settings.storage_root / "broll"
     broll_dir.mkdir(parents=True, exist_ok=True)
-    ext = Path(file.filename or "").suffix.lower() or ".jpg"
     filename = f"{uuid.uuid4().hex[:12]}{ext}"
     target = broll_dir / filename
     with open(target, "wb") as f:
@@ -506,6 +528,11 @@ def delete_clip(
             p = settings.storage_root / rel
             if p.exists():
                 p.unlink(missing_ok=True)
+    # Studio exports ({clip_id}_studio_*.mp4 / .jpg) and the plain render sit next to each other.
+    clip_dir = settings.storage_root / "clips" / clip.job_id
+    if clip_dir.is_dir():
+        for leftover in clip_dir.glob(f"{clip.id}*"):
+            leftover.unlink(missing_ok=True)
     db.delete(clip)
     db.commit()
     return {"deleted": clip_id}
@@ -581,12 +608,17 @@ def clip_custom_moment(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ClipOut:
-    import uuid
-    job = db.get(Job, job_id)
+    """Render a user-picked moment (e.g. a semantic search hit) as a new clip on this job."""
+    job = db.scalar(select(Job).options(selectinload(Job.clips)).where(Job.id == job_id))
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
-    if not job.video_path or not Path(job.video_path).exists():
+    if not job.video_path or not settings.resolve_path(job.video_path).exists():
         raise HTTPException(status_code=400, detail="Source video not available on disk")
+    if payload.end_sec - payload.start_sec < 1.0:
+        raise HTTPException(status_code=400, detail="Moment must be at least 1 second long")
+    if job.duration_sec and payload.start_sec >= job.duration_sec:
+        raise HTTPException(status_code=400, detail="Moment starts after the end of the video")
+    end_sec = min(payload.end_sec, job.duration_sec) if job.duration_sec else payload.end_sec
 
     words: list[dict] = []
     if job.file_sha256:
@@ -597,79 +629,40 @@ def clip_custom_moment(
             )
         )
         if cached:
-            words = list(cached.words or [])
+            words = [
+                w for w in (cached.words or [])
+                if float(w.get("end", 0)) > payload.start_sec and float(w.get("start", 0)) < end_sec
+            ]
 
-    rank = len(job.clips) + 1
+    rank = max((c.rank for c in job.clips), default=0) + 1
     hook = payload.hook_title or f"Custom Highlight #{rank}"
-    title = payload.title or f"{job.title} - Clip #{rank}"
-    clip_id = str(uuid.uuid4())
-
     new_clip = Clip(
-        id=clip_id,
         job_id=job.id,
         rank=rank,
         start_sec=payload.start_sec,
-        end_sec=payload.end_sec,
-        virality_score=88,
+        end_sec=end_sec,
+        virality_score=0,  # user-picked, not AI-scored
         hook_title=hook,
-        title=title,
+        title=payload.title or f"{job.title} - Clip #{rank}",
         description=f"{hook}\n\nFrom: {job.title}",
-        hashtags=["#Shorts", "#Viral", "#Clip"],
-        reason="Semantic prompt moment extraction",
+        hashtags=["#Shorts"],
+        reason="Picked manually from transcript search",
         caption_template=payload.caption_template,
-        status="PENDING",
+        words=words,
+        status="RENDERING",
     )
     db.add(new_clip)
     db.commit()
     db.refresh(new_clip)
 
     try:
-        from app.pipeline.render import render_short_clip
-        from app.pipeline.captions import build_ass_subtitles, HookBanner
-        from app.pipeline.crop import compute_9_16_crop_box
-
-        video_path = Path(job.video_path)
-        out_clip_path = settings.storage_rendered_dir / f"clip_{new_clip.id}.mp4"
-        out_thumb_path = settings.storage_rendered_dir / f"thumb_{new_clip.id}.jpg"
-        out_ass_path = settings.storage_cache_dir / f"captions_{new_clip.id}.ass"
-
-        sub_words = [
-            w for w in words
-            if float(w.get("end", 0)) >= new_clip.start_sec and float(w.get("start", 0)) <= new_clip.end_sec
-        ]
-        hook_banner = HookBanner(title=new_clip.hook_title, duration_sec=3.0)
-        build_ass_subtitles(
-            words=sub_words,
-            out_ass_path=out_ass_path,
-            template=new_clip.caption_template,
-            time_offset_sec=new_clip.start_sec,
-            hook_banner=hook_banner,
-        )
-
-        crop_filter = compute_9_16_crop_box(video_path, start_sec=new_clip.start_sec, duration_sec=new_clip.end_sec - new_clip.start_sec)
-
-        render_short_clip(
-            src_video=video_path,
-            start_sec=new_clip.start_sec,
-            end_sec=new_clip.end_sec,
-            crop_filter=crop_filter,
-            ass_path=out_ass_path,
-            out_clip_path=out_clip_path,
-            out_thumb_path=out_thumb_path,
-        )
-
-        new_clip.video_path = f"/storage/rendered/{out_clip_path.name}"
-        new_clip.thumbnail_path = f"/storage/rendered/{out_thumb_path.name}"
-        new_clip.status = "READY"
-        db.commit()
-        db.refresh(new_clip)
+        rerender_clip_with_template(db=db, settings=settings, clip=new_clip, job=job, include_hook_banner=True)
     except Exception as exc:
-        logger.exception("Failed to render custom moment clip: %s", exc)
+        logger.exception("Failed to render custom moment clip")
         new_clip.status = "FAILED"
-        new_clip.error_message = str(exc)
+        new_clip.error_message = str(exc)[:1000]
         db.commit()
-        db.refresh(new_clip)
-
+    db.refresh(new_clip)
     return ClipOut.model_validate(new_clip)
 
 
@@ -746,13 +739,17 @@ def youtube_status(db: Session = Depends(get_db), settings: Settings = Depends(g
 @app.get("/api/youtube/auth-url")
 def youtube_auth_url(settings: Settings = Depends(get_settings)) -> dict:
     try:
-        flow = build_oauth_flow(settings)
-        auth_url, state = flow.authorization_url(
+        state = secrets.token_urlsafe(24)
+        flow = build_oauth_flow(settings, state=state)
+        auth_url, _ = flow.authorization_url(
             access_type="offline",
             include_granted_scopes="true",
             prompt="consent",
         )
-        _oauth_states[state] = state
+        if len(_oauth_states) > 50:  # abandoned attempts; keep the map bounded
+            _oauth_states.clear()
+        # The auth URL carries a PKCE challenge, so the callback needs this exact verifier.
+        _oauth_states[state] = flow.code_verifier or ""
         return {"auth_url": auth_url, "state": state}
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -765,8 +762,11 @@ def youtube_oauth_callback(
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ):
+    if state not in _oauth_states:
+        raise HTTPException(status_code=400, detail="OAuth state is missing or expired. Start Connect YouTube again.")
+    code_verifier = _oauth_states.pop(state) or None
     try:
-        flow = build_oauth_flow(settings)
+        flow = build_oauth_flow(settings, code_verifier=code_verifier, state=state)
         flow.fetch_token(code=code)
         creds = flow.credentials
 
@@ -786,7 +786,7 @@ def youtube_oauth_callback(
         db.commit()
         return HTMLResponse(
             "<html><body style='background:#0e0e10;color:#fff;font-family:sans-serif;padding:40px'>"
-            f"<h2>YouTube Connected: {channel_title}</h2>"
+            f"<h2>YouTube Connected: {html.escape(channel_title)}</h2>"
             "<p>You can close this tab and return to ShortsFlow.</p>"
             "<script>window.opener && window.opener.postMessage('yt-connected','*');</script>"
             "</body></html>"
@@ -823,93 +823,80 @@ def trigger_autopilot_scan(
 
 
 @app.get("/api/jobs/{job_id}/stream")
-async def stream_job_progress(
-    job_id: str,
-    settings: Settings = Depends(get_settings),
-) -> EventSourceResponse:
+async def stream_job_progress(job_id: str) -> EventSourceResponse:
     """SSE stream emitting live stage progress and each finished clip immediately."""
 
     async def event_gen() -> AsyncGenerator[dict, None]:
-        known_ready_clips: set[str] = set()
+        # Reads job state from the database, which the API, Celery worker and local threads all share.
+        # (The old Redis branch forwarded worker events that carried only clip_id, so clip cards never
+        # appeared live in Docker mode.)
+        sent_clip_states: dict[str, str] = {}
         last_snap = ""
-
-        redis_client = None
-        pubsub = None
-        if not settings.LOCAL_BACKGROUND_DISPATCH:
+        while True:
+            db = SessionLocal()
             try:
-                redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True, socket_connect_timeout=1.0)
-                pubsub = redis_client.pubsub()
-                await asyncio.wait_for(pubsub.subscribe(f"shortsflow:job:{job_id}"), timeout=1.5)
-            except Exception:
-                redis_client = None
-                pubsub = None
+                job = db.scalar(select(Job).options(selectinload(Job.clips)).where(Job.id == job_id))
+                if not job:
+                    yield {"event": "error", "data": json.dumps({"error": "Job not found"})}
+                    break
 
-        try:
-            while True:
-                if pubsub is not None:
-                    msg = await pubsub.get_message(ignore_subscribe_messages=True, timeout=0.8)
-                    if msg and msg.get("data"):
-                        raw = str(msg["data"])
-                        parsed = json.loads(raw)
-                        yield {"event": parsed.get("type", "progress"), "data": raw}
-                        if parsed.get("status") in ("COMPLETED", "FAILED"):
-                            break
-                        continue
+                for clip in job.clips:
+                    if clip.status in ("READY", "APPROVED", "FAILED") and sent_clip_states.get(clip.id) != clip.status:
+                        sent_clip_states[clip.id] = clip.status
+                        yield {
+                            "event": "clip_ready",
+                            "data": json.dumps({
+                                "type": "clip_ready",
+                                "job_id": job.id,
+                                "clip": ClipOut.model_validate(clip).model_dump(mode="json"),
+                            }),
+                        }
 
-                db = SessionLocal()
-                try:
-                    job = db.scalar(select(Job).options(selectinload(Job.clips)).where(Job.id == job_id))
-                    if not job:
-                        yield {"event": "error", "data": json.dumps({"error": "Job not found"})}
-                        break
+                snap = json.dumps({
+                    "type": "progress",
+                    "job_id": job.id,
+                    "status": job.status,
+                    "stage": job.stage,
+                    "progress_pct": job.progress_pct,
+                    "message": job.message,
+                    "failed_stage": job.failed_stage,
+                    "error_message": job.error_message,
+                    "transcript_cached": job.transcript_cached,
+                })
+                if snap != last_snap:
+                    last_snap = snap
+                    yield {"event": "progress", "data": snap}
 
-                    for clip in job.clips:
-                        if clip.status in ("READY", "APPROVED", "FAILED") and clip.id not in known_ready_clips:
-                            known_ready_clips.add(clip.id)
-                            yield {
-                                "event": "clip_ready",
-                                "data": json.dumps({
-                                    "type": "clip_ready",
-                                    "job_id": job.id,
-                                    "clip": ClipOut.model_validate(clip).model_dump(mode="json"),
-                                }),
-                            }
+                if job.status in ("COMPLETED", "FAILED"):
+                    break
+            finally:
+                db.close()
 
-                    snap = json.dumps({
-                        "type": "progress",
-                        "job_id": job.id,
-                        "status": job.status,
-                        "stage": job.stage,
-                        "progress_pct": job.progress_pct,
-                        "message": job.message,
-                        "failed_stage": job.failed_stage,
-                        "error_message": job.error_message,
-                        "transcript_cached": job.transcript_cached,
-                    })
-                    if snap != last_snap:
-                        last_snap = snap
-                        yield {"event": "progress", "data": snap}
-
-                    if job.status in ("COMPLETED", "FAILED"):
-                        break
-                finally:
-                    db.close()
-
-                await asyncio.sleep(0.5)
-        finally:
-            if pubsub is not None:
-                await pubsub.close()
-            if redis_client is not None:
-                await redis_client.close()
+            await asyncio.sleep(0.75)
 
     return EventSourceResponse(event_gen())
 
 
 @app.get("/api/media/{media_path:path}")
-def serve_media(media_path: str, settings: Settings = Depends(get_settings)):
-    target = (settings.storage_root / media_path.lstrip("/")).resolve()
-    if not str(target).startswith(str(settings.storage_root.resolve())):
+def serve_media(
+    media_path: str,
+    download: str | None = Query(None, description="If set, sent as an attachment with this filename"),
+    settings: Settings = Depends(get_settings),
+):
+    root = settings.storage_root.resolve()
+    target = (root / media_path.lstrip("/")).resolve()
+    # is_relative_to (not a string prefix check, which also matched sibling folders like storage2/).
+    if not target.is_relative_to(root) or target == root:
         raise HTTPException(status_code=400, detail="Invalid media path")
-    if not target.exists():
+    rel = target.relative_to(root)
+    if rel.parts[0] not in MEDIA_DIRS or target.suffix.lower() in MEDIA_BLOCKED_SUFFIXES:
         raise HTTPException(status_code=404, detail="Media file not found")
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="Media file not found")
+    if download:
+        # The <a download> attribute is ignored cross-origin (UI :3010, API :8010), so the server decides.
+        safe = "".join(ch for ch in download if ch.isalnum() or ch in "-_. ")[:100].strip() or target.name
+        if not safe.lower().endswith(target.suffix.lower()):
+            safe += target.suffix
+        return FileResponse(target, filename=safe)
     return FileResponse(target)

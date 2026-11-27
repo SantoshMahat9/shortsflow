@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
 import subprocess
@@ -108,12 +108,40 @@ CAPTION_PRESETS: dict[str, CaptionPreset] = {
 }
 
 
+# Brand Kit accent colours (UI swatches) as ASS &HAABBGGRR.
+BRAND_ACCENT_ASS: dict[str, str] = {
+    "yellow": "&H0015CCFA",   # #FACC15
+    "emerald": "&H00A3DE4E",  # #4EDEA3
+    "violet": "&H00FFBBD2",   # #D2BBFF
+    "cyan": "&H00EED322",     # #22D3EE
+    "pink": "&H009948EC",     # #EC4899
+}
+
+
+def apply_brand_kit(preset: CaptionPreset, brand: dict | None) -> CaptionPreset:
+    """Return a copy of the caption preset with Brand Kit accent, text case and typeface applied."""
+    if not brand:
+        return preset
+    changes: dict = {}
+    accent = BRAND_ACCENT_ASS.get(str(brand.get("primaryAccent") or ""))
+    if accent:
+        changes["highlight_ass"] = accent
+    case = brand.get("defaultTextCase")
+    if case in ("uppercase", "title"):
+        changes["uppercase"] = case == "uppercase"
+    font = str(brand.get("defaultTypeface") or "").strip()
+    if font:
+        changes["font_name"] = font.replace(",", " ")  # a comma would break the ASS style line
+    return replace(preset, **changes) if changes else preset
+
+
 def _fmt_ass_time(sec: float) -> str:
-    sec = max(0.0, float(sec))
-    hrs = int(sec // 3600)
-    mins = int((sec % 3600) // 60)
-    secs = sec % 60.0
-    return f"{hrs}:{mins:02d}:{secs:05.2f}"
+    # Round to whole centiseconds first so 59.996s becomes 0:01:00.00, never the invalid 0:00:60.00.
+    cs = int(round(max(0.0, float(sec)) * 100))
+    hrs, rem = divmod(cs, 360000)
+    mins, rem = divmod(rem, 6000)
+    secs, cent = divmod(rem, 100)
+    return f"{hrs}:{mins:02d}:{secs:02d}.{cent:02d}"
 
 
 def _escape_ass(text: str) -> str:
@@ -195,6 +223,7 @@ def build_ass_subtitles(
     include_hook_banner: bool = True,
     play_res_x: int = 1080,
     play_res_y: int = 1920,
+    brand: dict | None = None,
 ) -> str:
     """
     Generate an ASS subtitle file with a single source of truth:
@@ -205,10 +234,14 @@ def build_ass_subtitles(
     When include_hook_banner is False, the top title banner is excluded so ONLY
     the single, clean word-by-word subtitle track is generated (removing the black/white double banner).
     """
-    if subtitle_mode == "original":
+    watermark = ""
+    if brand and brand.get("watermarkEnabled"):
+        watermark = " ".join(str(brand.get("watermarkText") or "").split())[:60]
+
+    if subtitle_mode == "original" and not watermark:
         return ""
 
-    preset = CAPTION_PRESETS.get(template, CAPTION_PRESETS["hormozi"])
+    preset = apply_brand_kit(CAPTION_PRESETS.get(template, CAPTION_PRESETS["hormozi"]), brand)
 
     clean_hook = (hook_title or "").strip()
     has_banner = bool(include_hook_banner and clean_hook)
@@ -218,6 +251,13 @@ def build_ass_subtitles(
         f"{preset.outline_ass},{preset.back_ass},{preset.bold},0,0,0,100,100,0,0,{preset.border_style},"
         f"{preset.outline},{preset.shadow},2,70,70,{preset.margin_v},1"
     ]
+
+    if watermark:
+        margin = int((brand or {}).get("safeZoneMarginPx") or 64)
+        styles.append(
+            f"Style: Watermark,{preset.font_name},34,&H40FFFFFF,&H40FFFFFF,&H80000000,&H00000000,"
+            f"-1,0,0,0,100,100,0,0,1,2,0,9,{margin},{margin},{margin},1"
+        )
 
     if has_banner:
         styles.append(
@@ -244,6 +284,16 @@ def build_ass_subtitles(
     ])
 
     events: list[str] = []
+
+    if watermark:
+        # Top-right brand handle for the whole clip (alignment 9), inside the safe-zone margin.
+        events.append(
+            f"Dialogue: 2,{_fmt_ass_time(0.0)},{_fmt_ass_time(max(0.5, clip_end_sec - clip_start_sec))},"
+            f"Watermark,,0,0,0,,{_escape_ass(watermark)}"
+        )
+    if subtitle_mode == "original":
+        # Keep the source's own captions: only the watermark is burned in.
+        return header + "\n" + "\n".join(events) + "\n"
 
     # Optional top hook banner
     if has_banner:

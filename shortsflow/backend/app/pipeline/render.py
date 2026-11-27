@@ -45,6 +45,28 @@ def _escape_ffmpeg_filter_path(path: Path) -> str:
     return s.replace("'", "\\'")
 
 
+def output_dimensions(resolution: str, aspect_ratio: str) -> tuple[int, int]:
+    """Output frame size for a Studio export: 9:16 / 1:1 / 16:9 at 1080p or 4K."""
+    is_4k = (resolution or "").upper() == "4K"
+    if aspect_ratio == "1:1":
+        return (2160, 2160) if is_4k else (1080, 1080)
+    if aspect_ratio == "16:9":
+        return (3840, 2160) if is_4k else (1920, 1080)
+    return (2160, 3840) if is_4k else (1080, 1920)
+
+
+def _resolve_broll_path(br_url: str, storage_root: Path | None) -> Path | None:
+    """Map a B-roll media URL (/api/media/broll/x.jpg or http://host/api/media/...) to a file in storage."""
+    if not br_url:
+        return None
+    marker = "/api/media/"
+    if marker not in br_url or storage_root is None:
+        return None  # only files uploaded into storage; never arbitrary paths from the request
+    root = storage_root.resolve()
+    cand = (root / br_url.split(marker, 1)[1].lstrip("/")).resolve()
+    return cand if cand.is_relative_to(root) and cand.is_file() else None
+
+
 def verify_rendered_video(output_mp4: Path, expected_w: int = 1080, expected_h: int = 1920) -> dict:
     """
     Automated post-render visual quality check:
@@ -120,7 +142,8 @@ def render_single_clip(
     encoder = detect_fast_h264_encoder()
 
     # Build clean filtergraph
-    if ass_content.strip() and subtitle_mode != "original":
+    # build_ass_subtitles returns "" for 'original' mode unless a Brand Kit watermark must still be burned in.
+    if ass_content.strip():
         ass_path = work_dir / f"{clip_id}.ass"
         ass_path.write_text(ass_content, encoding="utf-8")
         escaped_ass = _escape_ffmpeg_filter_path(ass_path)
@@ -192,6 +215,7 @@ def render_studio_clip(
     burn_captions: bool = True,
     broll_items: list[dict] | None = None,
     sfx_markers: list[dict] | None = None,
+    storage_root: Path | None = None,
 ) -> tuple[Path, Path | None, dict]:
     """
     Complete Timeline Studio export engine:
@@ -211,13 +235,7 @@ def render_studio_clip(
     work_dir.mkdir(parents=True, exist_ok=True)
 
     # 1. Determine Output Dimensions
-    is_4k = (resolution or "").upper() == "4K"
-    if aspect_ratio == "1:1":
-        out_w, out_h = (2160, 2160) if is_4k else (1080, 1080)
-    elif aspect_ratio == "16:9":
-        out_w, out_h = (3840, 2160) if is_4k else (1920, 1080)
-    else:  # 9:16
-        out_w, out_h = (2160, 3840) if is_4k else (1080, 1920)
+    out_w, out_h = output_dimensions(resolution, aspect_ratio)
 
     # 2. Timing
     clip_dur = max(0.5, clip_end_sec - clip_start_sec)
@@ -253,13 +271,8 @@ def render_studio_clip(
         br_dur = float(br.get("duration", 2.0))
         if br_url and (br_start + br_dur) > 0 and br_start < actual_dur:
             # Check local file or storage path
-            clean_p = br_url.replace("/api/media/", "").replace("\\", "/")
-            cand = Path("storage") / clean_p
-            if not cand.exists():
-                cand = Path("shortsflow/storage") / clean_p
-            if not cand.exists() and Path(br_url).exists():
-                cand = Path(br_url)
-            if cand.exists():
+            cand = _resolve_broll_path(br_url, storage_root)
+            if cand is not None:
                 inputs.extend(["-i", str(cand)])
                 valid_broll.append({
                     "input_idx": input_index,
@@ -271,11 +284,9 @@ def render_studio_clip(
     # Build Filtergraph
     filter_complex_parts: list[str] = []
 
-    # Video Pipeline: crop & scale
-    # If crop_filter scales to 1080:1920, and we want 4K or 1:1, adjust scale
+    # Video Pipeline: crop_filter is built by the caller for exactly out_w x out_h
+    # (see output_dimensions), so no extra scale here -- rescaling a 9:16 crop to 1:1 squashed it.
     base_vf = crop_filter
-    if is_4k or aspect_ratio != "9:16":
-        base_vf = f"{base_vf},scale={out_w}:{out_h}:flags=bilinear"
 
     cur_v = "[base_v]"
     filter_complex_parts.append(f"[0:v]{base_vf}{cur_v}")
@@ -304,8 +315,9 @@ def render_studio_clip(
         filter_complex_parts.append(f"{cur_v}ass='{escaped_ass}'{final_v}")
         cur_v = final_v
 
-    # Audio Pipeline: mix SFX
-    cur_a = "[0:a]"
+    # Audio Pipeline: mix SFX. Without SFX the source audio is mapped as a plain stream ("0:a?",
+    # optional so silent sources still export); "[0:a]" is only valid as a filtergraph input label.
+    cur_a = "0:a?"
     if valid_sfx:
         sfx_audios = []
         for s_info in valid_sfx:

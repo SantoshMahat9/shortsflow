@@ -46,6 +46,14 @@ export const Header: React.FC<HeaderProps> = ({
               ? `Whisper: ${health.transcribe_backend === 'groq' && health.groq_configured ? 'Groq Turbo' : 'Local int8'}`
               : 'Connecting API...'}
           </span>
+          {health && !health.anthropic_configured && (
+            <span
+              title="ANTHROPIC_API_KEY is not set in shortsflow/.env, so clips and virality scores come from a simple text heuristic instead of Claude. Add the key and restart the backend."
+              className="hidden sm:inline-flex items-center rounded-full border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 text-[11px] font-semibold text-amber-300"
+            >
+              AI clip picking off: no Claude key
+            </span>
+          )}
           <span className="text-outline-variant hidden sm:inline">/</span>
           <span className="text-on-surface font-medium truncate">
             {activeTab === 'results' && activeJobTitle ? activeJobTitle : LABELS[activeTab]}

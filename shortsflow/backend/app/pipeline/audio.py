@@ -39,6 +39,7 @@ class VideoInfo:
     width: int
     height: int
     fps: float
+    has_audio: bool = True
 
 
 def compute_file_sha256(file_path: Path, chunk_bytes: int = 4 * 1024 * 1024) -> str:
@@ -48,6 +49,20 @@ def compute_file_sha256(file_path: Path, chunk_bytes: int = 4 * 1024 * 1024) -> 
         while chunk := f.read(chunk_bytes):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _rotation_degrees(vstream: dict) -> int:
+    """Rotation from the display matrix side data (modern FFmpeg) or the legacy `rotate` tag."""
+    for sd in vstream.get("side_data_list") or []:
+        if "rotation" in sd:
+            try:
+                return int(round(float(sd["rotation"]))) % 360
+            except (TypeError, ValueError):
+                pass
+    try:
+        return int((vstream.get("tags") or {}).get("rotate", 0)) % 360
+    except (TypeError, ValueError):
+        return 0
 
 
 def probe_video(video_path: Path) -> VideoInfo:
@@ -76,13 +91,18 @@ def probe_video(video_path: Path) -> VideoInfo:
     duration = float(fmt.get("duration") or vstream.get("duration") or 0.0)
     width = int(vstream.get("width") or 1920)
     height = int(vstream.get("height") or 1080)
+    # Phone videos are often stored landscape with a rotation flag. FFmpeg auto-rotates when decoding,
+    # so the frames we crop are portrait: report the displayed size or the 9:16 crop is computed wrong.
+    if _rotation_degrees(vstream) % 180 == 90:
+        width, height = height, width
+    has_audio = any(s.get("codec_type") == "audio" for s in data.get("streams", []))
     rate = str(vstream.get("r_frame_rate") or "30/1")
     if "/" in rate:
         num, den = rate.split("/", 1)
         fps = float(num) / float(den) if float(den) != 0 else 30.0
     else:
         fps = float(rate)
-    return VideoInfo(duration_sec=duration, width=width, height=height, fps=fps)
+    return VideoInfo(duration_sec=duration, width=width, height=height, fps=fps, has_audio=has_audio)
 
 
 def extract_audio_16k_mono(video_path: Path, wav_path: Path) -> Path:

@@ -701,14 +701,15 @@ export const INITIAL_AUTOPILOT_CHANNELS: AutopilotChannel[] = [
   },
 ];
 
+// Neutral starting point. (The old demo values burned someone else's "@futurebuilt.ai" watermark.)
 export const INITIAL_BRAND_KIT: BrandKitConfig = {
-  brandName: 'Future Built Studio',
-  primaryAccent: 'emerald',
-  defaultTypeface: 'Plus Jakarta Sans',
+  brandName: '',
+  primaryAccent: 'yellow',
+  defaultTypeface: '',
   defaultTextCase: 'uppercase',
-  autoEmojis: true,
-  watermarkEnabled: true,
-  watermarkText: '@futurebuilt.ai',
+  autoEmojis: false,
+  watermarkEnabled: false,
+  watermarkText: '',
   safeZoneMarginPx: 64,
 };
 

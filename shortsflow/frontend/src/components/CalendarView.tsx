@@ -10,6 +10,7 @@ import {
   updateAutomationSettings,
 } from '../api';
 import type { AutomationSettings, ClipRecord, YouTubeStatus } from '../types';
+import { localDateKey } from '../utils/localTime';
 
 export const CalendarView: React.FC = () => {
   const [ytStatus, setYtStatus] = useState<YouTubeStatus | null>(null);
@@ -19,14 +20,18 @@ export const CalendarView: React.FC = () => {
   const [msg, setMsg] = useState<string | null>(null);
 
   const loadAll = async () => {
-    const [yt, cfg, clips] = await Promise.all([
-      getYouTubeStatus(),
-      getAutomationSettings(),
-      listScheduledClips(),
-    ]);
-    setYtStatus(yt);
-    setSettings(cfg);
-    setScheduled(clips);
+    try {
+      const [yt, cfg, clips] = await Promise.all([
+        getYouTubeStatus(),
+        getAutomationSettings(),
+        listScheduledClips(),
+      ]);
+      setYtStatus(yt);
+      setSettings(cfg);
+      setScheduled(clips);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Could not reach the ShortsFlow API');
+    }
   };
 
   useEffect(() => {
@@ -49,9 +54,13 @@ export const CalendarView: React.FC = () => {
   };
 
   const handleDailyLimitChange = async (limit: number) => {
-    const updated = await updateAutomationSettings({ daily_post_limit: limit });
-    setSettings(updated);
-    setMsg(`Daily YouTube posting limit saved: ${limit} Shorts/day`);
+    try {
+      const updated = await updateAutomationSettings({ daily_post_limit: limit });
+      setSettings(updated);
+      setMsg(`Daily YouTube posting limit saved: ${limit} Shorts/day`);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : 'Could not save the daily limit');
+    }
   };
 
   const handlePublishNow = async (clipId: string) => {
@@ -73,9 +82,10 @@ export const CalendarView: React.FC = () => {
     const now = new Date();
     for (let i = 0; i < 7; i++) {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + i);
-      const iso = d.toISOString().slice(0, 10);
+      // Compare calendar days in the viewer's time zone (the UTC date of scheduled_at can be a day off).
+      const iso = localDateKey(d);
       const label = d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-      const items = scheduled.filter((c) => c.scheduled_at && c.scheduled_at.slice(0, 10) === iso);
+      const items = scheduled.filter((c) => c.scheduled_at && localDateKey(new Date(c.scheduled_at)) === iso);
       out.push({ iso, label, items });
     }
     return out;
@@ -175,7 +185,10 @@ export const CalendarView: React.FC = () => {
                     className="rounded-xl border border-outline-variant/25 bg-surface-container p-2.5 space-y-1.5"
                   >
                     <div className="flex items-center justify-between font-code text-[10px]">
-                      <span className={c.publish_status === 'PUBLISHED' ? 'text-tertiary' : 'text-primary'}>
+                      <span
+                        title={c.publish_error || undefined}
+                        className={c.publish_status === 'PUBLISHED' ? 'text-tertiary' : c.publish_status === 'FAILED' ? 'text-red-400' : 'text-primary'}
+                      >
                         {c.publish_status}
                       </span>
                       <span className="text-outline">
@@ -222,12 +235,17 @@ export const CalendarView: React.FC = () => {
                     {c.scheduled_at ? new Date(c.scheduled_at).toLocaleString() : 'Immediate'}
                     {c.youtube_video_id ? ` · YT ID: ${c.youtube_video_id}` : ''}
                   </div>
+                  {c.publish_error && (
+                    <div className="mt-0.5 text-[11px] text-red-300">Upload problem: {c.publish_error}</div>
+                  )}
                 </div>
                 <span
                   className={`rounded-full px-2.5 py-0.5 font-code text-[10px] font-semibold ${
                     c.publish_status === 'PUBLISHED'
                       ? 'bg-tertiary/15 text-tertiary'
-                      : 'bg-primary-container/25 text-primary'
+                      : c.publish_status === 'FAILED'
+                        ? 'bg-red-500/15 text-red-300'
+                        : 'bg-primary-container/25 text-primary'
                   }`}
                 >
                   {c.publish_status}

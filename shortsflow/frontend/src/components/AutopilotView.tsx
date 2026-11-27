@@ -19,11 +19,18 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
   const [scanning, setScanning] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const [loadError, setLoadError] = useState<string | null>(null);
+
   const load = async () => {
-    const [cfg, r] = await Promise.all([getAutomationSettings(), listAutopilotRuns()]);
-    setSettings(cfg);
-    setRuns(r);
-    onSettingsChanged?.(cfg);
+    try {
+      const [cfg, r] = await Promise.all([getAutomationSettings(), listAutopilotRuns()]);
+      setSettings(cfg);
+      setRuns(r);
+      setLoadError(null);
+      onSettingsChanged?.(cfg);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not reach the ShortsFlow API');
+    }
   };
 
   useEffect(() => {
@@ -31,9 +38,13 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
   }, []);
 
   const patchSettings = async (patch: Partial<AutomationSettings>) => {
-    const updated = await updateAutomationSettings(patch);
-    setSettings(updated);
-    onSettingsChanged?.(updated);
+    try {
+      const updated = await updateAutomationSettings(patch);
+      setSettings(updated);
+      onSettingsChanged?.(updated);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not save Autopilot settings');
+    }
   };
 
   const handleScanNow = async () => {
@@ -44,15 +55,25 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
       setNotice(
         created.length > 0
           ? `Detected and started ${created.length} new video(s) from watched folder.`
-          : 'No new MP4/MOV/WEBM files found in watched folder.'
+          : 'No new MP4/MOV/WEBM files ready. Files are picked up about 20 seconds after they finish copying.'
       );
       await load();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Folder scan failed');
     } finally {
       setScanning(false);
     }
   };
 
   if (!settings) {
+    if (loadError) {
+      return (
+        <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-5 text-sm text-red-300">
+          Could not load Autopilot: {loadError}{' '}
+          <button type="button" onClick={load} className="underline cursor-pointer">Retry</button>
+        </div>
+      );
+    }
     return <div className="h-48 rounded-2xl bg-surface-container-low animate-pulse" />;
   }
 

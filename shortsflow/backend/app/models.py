@@ -25,7 +25,6 @@ class TranscriptCache(Base):
     language: Mapped[str] = mapped_column(String(16), default="en", index=True)
     backend_used: Mapped[str] = mapped_column(String(32), default="groq")
     words: Mapped[list] = mapped_column(JSON, default=list)
-    editor_state: Mapped[dict | None] = mapped_column(JSON, default=dict, nullable=True)
     segments: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
@@ -56,6 +55,7 @@ class AutomationSettings(Base):
     default_caption_template: Mapped[str] = mapped_column(String(32), default="hormozi")
     default_language: Mapped[str] = mapped_column(String(16), default="en")
     default_publish_hour: Mapped[int] = mapped_column(Integer, default=15)
+    brand_kit: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # None until the user saves one
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 

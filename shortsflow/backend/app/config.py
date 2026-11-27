@@ -4,6 +4,9 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# shortsflow/storage, resolved from this file so defaults work on any machine / checkout path.
+_DEFAULT_STORAGE = (Path(__file__).resolve().parents[2] / "storage").as_posix()
+
 
 class Settings(BaseSettings):
     """Application settings loaded from .env."""
@@ -16,9 +19,9 @@ class Settings(BaseSettings):
 
     APP_NAME: str = "ShortsFlow"
 
-    DATABASE_URL: str = "sqlite:///d:/HookPulse/shortsflow/storage/shortsflow.db"
-    STORAGE_DIR: str = "d:/HookPulse/shortsflow/storage"
-    WATCH_DIR: str = "d:/HookPulse/shortsflow/storage/watch"
+    DATABASE_URL: str = f"sqlite:///{_DEFAULT_STORAGE}/shortsflow.db"
+    STORAGE_DIR: str = _DEFAULT_STORAGE
+    WATCH_DIR: str = f"{_DEFAULT_STORAGE}/watch"
     REDIS_URL: str = "redis://localhost:6379/0"
     LOCAL_BACKGROUND_DISPATCH: bool = True
 
@@ -40,6 +43,11 @@ class Settings(BaseSettings):
         p = Path(self.STORAGE_DIR)
         p.mkdir(parents=True, exist_ok=True)
         return p
+
+    def resolve_path(self, path_str: str | None) -> Path:
+        """Resolve a stored path: absolute paths (local_path / autopilot jobs) as-is, else relative to storage."""
+        p = Path(path_str or "")
+        return p if p.is_absolute() else (self.storage_root / p)
 
     @property
     def cors_origin_list(self) -> list[str]:

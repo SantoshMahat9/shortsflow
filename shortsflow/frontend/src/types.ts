@@ -1,3 +1,5 @@
+import type { BrandKitConfig } from './types/studio';
+
 export type CaptionTemplateId = 'hormozi' | 'karaoke' | 'beast' | 'box' | 'clean';
 export type ClipLengthPreset = '<30s' | '30-60s' | '60-90s' | 'auto';
 export type NavTab = 'create' | 'library' | 'results' | 'inspector' | 'brandkit' | 'calendar' | 'autopilot';
@@ -72,6 +74,8 @@ export interface AutomationSettings {
   default_caption_template: CaptionTemplateId;
   default_language: string;
   default_publish_hour: number;
+  /** null until the user saves a Brand Kit; then applied to every render. */
+  brand_kit?: BrandKitConfig | null;
 }
 
 export interface YouTubeStatus {

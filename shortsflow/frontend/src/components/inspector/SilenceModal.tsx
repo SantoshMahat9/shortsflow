@@ -36,14 +36,11 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
       const res = await detectSilence(realClipId);
       setIntervals(res.silence_intervals);
       setSelectedIndices(res.silence_intervals.map((_, i) => i));
-    } catch (err: any) {
-      // Fallback: estimate pauses in conversation
-      const synthetic: SilenceInterval[] = [
-        { start: 0.0, end: 0.4, duration: 0.4 },
-        { start: Math.max(1, +(duration * 0.45).toFixed(2)), end: +(duration * 0.45 + 0.45).toFixed(2), duration: 0.45 },
-      ];
-      setIntervals(synthetic);
-      setSelectedIndices([0, 1]);
+    } catch (err: unknown) {
+      // Never invent intervals here: applying made-up cuts would remove real speech.
+      setIntervals([]);
+      setSelectedIndices([]);
+      setError(err instanceof Error ? err.message : 'Silence detection failed');
     } finally {
       setLoading(false);
     }
@@ -98,6 +95,10 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
             <div className="py-8 flex flex-col items-center justify-center gap-2 text-[#958da1]">
               <RefreshCw className="w-6 h-6 animate-spin text-[#4edea3]" />
               <span className="text-[12px]">Running audio waveform analysis...</span>
+            </div>
+          ) : error ? (
+            <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-center text-red-300 text-[12px]">
+              Could not analyse audio: {error}
             </div>
           ) : intervals.length === 0 ? (
             <div className="p-4 rounded-xl bg-[#201f22] text-center text-[#958da1] text-[12px]">

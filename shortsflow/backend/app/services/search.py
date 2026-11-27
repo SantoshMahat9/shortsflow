@@ -10,6 +10,15 @@ logger = logging.getLogger(__name__)
 
 _EMBEDDER = None
 
+# Hits below this cosine similarity are noise (hash collisions / shared filler words), not matches.
+MIN_RELEVANCE = 0.12
+
+_STOPWORDS = frozenset(
+    "a an and are as at be but by do for from have he her his i if in is it its me my of on or our "
+    "she so that the their them they this to us was we were what when which who will with you your "
+    "about just like really very can could would should there here then than also into out up not no".split()
+)
+
 
 def _hash_embed(text: str, dim: int = 384) -> list[float]:
     """
@@ -17,7 +26,9 @@ def _hash_embed(text: str, dim: int = 384) -> list[float]:
     are unavailable offline or during fast unit testing.
     """
     vec = [0.0] * dim
-    tokens = re.findall(r"[a-z0-9']+", text.lower())
+    all_tokens = re.findall(r"[a-z0-9']+", text.lower())
+    # Filler words matched almost every transcript chunk and drowned out the real query terms.
+    tokens = [t for t in all_tokens if t not in _STOPWORDS] or all_tokens
     if not tokens:
         return vec
 
@@ -134,7 +145,7 @@ def search_transcript_moments(
         scored.append((c, sim))
 
     scored.sort(key=lambda item: item[1], reverse=True)
-    candidates = scored[: max(top_k * 3, 6)]
+    candidates = [item for item in scored if item[1] >= MIN_RELEVANCE][: max(top_k * 3, 6)]
 
     hits: list[dict[str, Any]] = []
     for chunk, sim in candidates:

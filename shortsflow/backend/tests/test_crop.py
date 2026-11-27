@@ -32,9 +32,42 @@ def test_build_ffmpeg_crop_filter_split_mode():
     assert "crop=" in filt
 
 
+def _eval_x(filt: str, t: float) -> float:
+    """Evaluate the crop x-expression the way FFmpeg would (gte/lt return 0 or 1)."""
+    expr = filt.split("'")[1]
+    return eval(expr, {"gte": lambda a, b: float(a >= b), "lt": lambda a, b: float(a < b)}, {"t": t})
+
+
 def test_build_ffmpeg_crop_filter_scene_cut_step():
-    # When coordinates jump > 160px, expression should generate a step cut instead of dragging lerp
+    # When coordinates jump > 160px, the crop steps to the new framing instead of dragging a pan.
     centers = [(0.0, 0.2), (2.0, 0.8)]
     filt = build_ffmpeg_crop_filter(1920, 1080, centers)
     assert "crop=608:1080:" in filt
-    assert "between(t," in filt
+    x_left = 80  # 0.2 * 1920 - 608 / 2, rounded to even
+    x_right = 1232  # 0.8 * 1920 - 304
+    assert _eval_x(filt, 0.0) == x_right  # step applies across the whole jump window
+    assert _eval_x(filt, 5.0) == x_right
+    assert x_left != x_right
+
+
+def test_build_ffmpeg_crop_filter_pans_smoothly_between_close_keyframes():
+    filt = build_ffmpeg_crop_filter(1920, 1080, [(0.0, 0.5), (2.0, 0.52)])
+    a, mid, b = _eval_x(filt, 0.0), _eval_x(filt, 1.0), _eval_x(filt, 2.0)
+    assert a < mid < b
+
+
+def test_long_clip_crop_expression_is_accepted_by_ffmpeg():
+    """Nested if() expressions broke past ~100 keyframes (clips over ~100s); the flat form must not."""
+    import subprocess
+
+    from app.pipeline.audio import resolve_ffmpeg_binaries
+
+    ffmpeg, _ = resolve_ffmpeg_binaries()
+    centers = [(float(i), 0.3 + 0.2 * ((i // 7) % 2) + 0.001 * i) for i in range(300)]
+    vf = build_ffmpeg_crop_filter(1920, 1080, centers)
+    proc = subprocess.run(
+        [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "testsrc=size=1920x1080:rate=5:duration=1",
+         "-vf", vf, "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode == 0, proc.stderr[-300:]

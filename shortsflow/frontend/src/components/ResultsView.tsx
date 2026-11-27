@@ -4,6 +4,8 @@ import {
   CalendarPlus,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
   Flame,
   Loader2,
   RefreshCw,
@@ -27,6 +29,8 @@ import {
   searchJobMoments,
   updateClip,
 } from '../api';
+import type { ReframeLayout } from '../api';
+import { toLocalInputValue } from '../utils/localTime';
 import type { CaptionTemplateId, ClipRecord, JobRecord, MomentSearchHit } from '../types';
 
 interface ResultsViewProps {
@@ -62,8 +66,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [retrying, setRetrying] = useState(false);
   const [scheduleTarget, setScheduleTarget] = useState<ClipRecord | null>(null);
   const [scheduleTime, setScheduleTime] = useState(() => {
-    const dt = new Date(Date.now() + 3600 * 1000);
-    return dt.toISOString().slice(0, 16);
+    return toLocalInputValue(new Date(Date.now() + 3600 * 1000));
   });
   const [scheduleMode, setScheduleMode] = useState<'schedule' | 'now'>('schedule');
   const [scheduleBusy, setScheduleBusy] = useState(false);
@@ -128,7 +131,26 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   }, [jobId]);
 
   useEffect(() => {
+    let pollTimer: number | undefined;
+    let stopped = false;
     const es = new EventSource(`${API_BASE}/api/jobs/${jobId}/stream`);
+
+    // If the live stream drops (backend restart, proxy timeout), keep the page updating by polling.
+    const startPolling = () => {
+      if (pollTimer !== undefined || stopped) return;
+      pollTimer = window.setInterval(async () => {
+        try {
+          const data = await getJob(jobId);
+          setJob(data);
+          if (data.status === 'COMPLETED' || data.status === 'FAILED') {
+            window.clearInterval(pollTimer);
+            onJobLoaded?.(data);
+          }
+        } catch {
+          // backend unreachable; try again on the next tick
+        }
+      }, 2500);
+    };
 
     es.addEventListener('clip_ready', (evt) => {
       try {
@@ -164,6 +186,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             : prev
         );
         if (p.status === 'COMPLETED' || p.status === 'FAILED') {
+          stopped = true;
           load();
           es.close();
         }
@@ -172,8 +195,15 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       }
     });
 
-    es.onerror = () => es.close();
-    return () => es.close();
+    es.onerror = () => {
+      es.close();
+      startPolling();
+    };
+    return () => {
+      stopped = true;
+      es.close();
+      if (pollTimer !== undefined) window.clearInterval(pollTimer);
+    };
   }, [jobId]);
 
   const handleRetry = async () => {
@@ -549,8 +579,38 @@ const ClipCard: React.FC<{
   const [description, setDescription] = useState(clip.description);
   const [hashtagsText, setHashtagsText] = useState((clip.hashtags || []).join(' '));
   const [template, setTemplate] = useState<CaptionTemplateId>(clip.caption_template);
+  const [layout, setLayout] = useState<ReframeLayout>('single');
   const [busy, setBusy] = useState(false);
   const [renderVer, setRenderVer] = useState(0);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // Every card action reports failures on the card instead of failing silently.
+  const runAction = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      await fn();
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Something went wrong');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isRendered = !!clip.video_path && (clip.status === 'READY' || clip.status === 'APPROVED');
+  const downloadName = `${(title || 'shortsflow-clip').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'clip'}.mp4`;
+
+  const handleCopyMeta = async () => {
+    const text = [title, '', description, '', hashtagsText].join('\n').trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setActionError('Clipboard is not available in this browser');
+    }
+  };
 
   const dirty =
     hookTitle !== clip.hook_title ||
@@ -559,61 +619,48 @@ const ClipCard: React.FC<{
     hashtagsText !== (clip.hashtags || []).join(' ') ||
     template !== clip.caption_template;
 
-  const saveMeta = async () => {
-    setBusy(true);
-    try {
-      const tags = hashtagsText
-        .split(/\s+/)
-        .map((t) => t.trim())
-        .filter(Boolean)
-        .map((t) => (t.startsWith('#') ? t : `#${t}`));
-      const updated = await updateClip(clip.id, {
-        hook_title: hookTitle,
-        title,
-        description,
-        hashtags: tags,
-        caption_template: template,
-      });
-      onChanged(updated);
-    } finally {
-      setBusy(false);
-    }
+  const persistMeta = async () => {
+    const tags = hashtagsText
+      .split(/\s+/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .map((t) => (t.startsWith('#') ? t : `#${t}`));
+    const updated = await updateClip(clip.id, {
+      hook_title: hookTitle,
+      title,
+      description,
+      hashtags: tags,
+      caption_template: template,
+    });
+    onChanged(updated);
   };
 
-  const handleApprove = async () => {
-    setBusy(true);
-    try {
-      const updated = await updateClip(clip.id, { approved: !clip.approved });
-      onChanged(updated);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const saveMeta = () => runAction(persistMeta);
 
-  const handleRerender = async () => {
-    setBusy(true);
-    try {
-      if (dirty) await saveMeta();
+  const handleApprove = () =>
+    runAction(async () => {
+      onChanged(await updateClip(clip.id, { approved: !clip.approved }));
+    });
+
+  const handleRerender = () =>
+    runAction(async () => {
+      if (dirty) await persistMeta();
       const updated = await rerenderClip(clip.id, {
         caption_template: template,
         hook_title: hookTitle,
         include_hook_banner: false,
+        reframe_mode: layout,
       });
       setRenderVer((v) => v + 1);
       onChanged(updated);
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
 
-  const handleDelete = async () => {
-    setBusy(true);
-    try {
+  const handleDelete = () => {
+    if (!window.confirm(`Delete clip #${clip.rank} "${clip.title}"? The rendered video is removed too.`)) return;
+    return runAction(async () => {
       await deleteClip(clip.id);
       onDeleted(clip.id);
-    } finally {
-      setBusy(false);
-    }
+    });
   };
 
   const previewStyle = TEMPLATE_PREVIEW_STYLES[template];
@@ -621,7 +668,7 @@ const ClipCard: React.FC<{
   return (
     <div className="flex flex-col overflow-hidden rounded-2xl border border-outline-variant/25 bg-surface-container-low shadow-xl">
       <div className="relative aspect-[9/16] max-h-[400px] w-full bg-black">
-        {clip.video_path && (clip.status === 'READY' || clip.status === 'APPROVED') ? (
+        {isRendered ? (
           <video
             key={`${clip.video_path}-${renderVer}`}
             src={`${mediaUrl(clip.video_path)}?v=${renderVer}`}
@@ -643,7 +690,7 @@ const ClipCard: React.FC<{
 
         <div className="absolute left-3 top-3 inline-flex items-center gap-1 rounded-full bg-black/75 border border-tertiary/40 px-2.5 py-1 font-code text-xs font-bold text-tertiary backdrop-blur">
           <Flame className="h-3.5 w-3.5 text-amber-400" />
-          {clip.virality_score}/100
+          {clip.virality_score > 0 ? `${clip.virality_score}/100` : 'Manual pick'}
         </div>
         <div className="absolute right-3 top-3 rounded-full bg-black/75 px-2.5 py-1 font-code text-[11px] text-on-surface backdrop-blur">
           #{clip.rank} · {Math.round(clip.end_sec - clip.start_sec)}s
@@ -700,6 +747,16 @@ const ClipCard: React.FC<{
               <option value="box">Box</option>
               <option value="clean">Clean</option>
             </select>
+            <select
+              value={layout}
+              onChange={(e) => setLayout(e.target.value as ReframeLayout)}
+              title="Layout used on the next Re-render"
+              className="rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 text-xs text-on-surface"
+            >
+              <option value="single">Face tracking</option>
+              <option value="split">Two speakers</option>
+              <option value="fit">Fit + blur</option>
+            </select>
             {dirty && (
               <button
                 type="button"
@@ -714,6 +771,37 @@ const ClipCard: React.FC<{
         </div>
 
         <div className="space-y-2 pt-2 border-t border-outline-variant/20">
+          {actionError && (
+            <div className="flex items-start gap-1.5 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[11px] text-red-300">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="flex-1">{actionError}</span>
+              <button type="button" onClick={() => setActionError(null)} className="cursor-pointer" aria-label="Dismiss">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <a
+              href={isRendered ? `${mediaUrl(clip.video_path)}?v=${renderVer}&download=${encodeURIComponent(downloadName)}` : undefined}
+              download={downloadName}
+              aria-disabled={!isRendered}
+              className={`inline-flex items-center justify-center gap-1 rounded-lg py-2 text-xs font-semibold transition ${isRendered
+                  ? 'bg-primary text-black hover:opacity-90 cursor-pointer'
+                  : 'pointer-events-none bg-surface-container text-outline opacity-40'
+                }`}
+            >
+              <Download className="h-3.5 w-3.5" />
+              Download MP4
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyMeta}
+              className="inline-flex items-center justify-center gap-1 rounded-lg bg-surface-container py-2 text-xs font-medium text-on-surface hover:bg-surface-container-high cursor-pointer"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              {copied ? 'Copied!' : 'Copy title + tags'}
+            </button>
+          </div>
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
