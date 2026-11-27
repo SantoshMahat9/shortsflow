@@ -25,7 +25,6 @@ interface SidebarProps {
 const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Sparkles }[] = [
   { id: 'create', label: 'Create', icon: Sparkles },
   { id: 'results', label: 'Clip Studio', icon: Film },
-  { id: 'inspector', label: 'Timeline Inspector', icon: SlidersHorizontal },
   { id: 'library', label: 'Projects', icon: FolderKanban },
   { id: 'brandkit', label: 'Brand Kit', icon: Palette },
   { id: 'calendar', label: 'YouTube Schedule', icon: CalendarDays },

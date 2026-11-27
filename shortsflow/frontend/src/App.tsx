@@ -349,7 +349,6 @@ export default function App() {
                 setJobs((prev) => prev.map((item) => (item.id === j.id ? j : item)));
               }}
               onOpenSchedule={() => setActiveTab('calendar')}
-              onOpenInspector={handleOpenClipInInspector}
             />
           )}
 

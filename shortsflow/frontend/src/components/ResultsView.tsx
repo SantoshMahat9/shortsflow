@@ -11,7 +11,6 @@ import {
   Save,
   Search,
   Send,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -747,17 +746,6 @@ const ClipCard: React.FC<{
               Delete
             </button>
           </div>
-
-          {onOpenInspector && (
-            <button
-              type="button"
-              onClick={() => onOpenInspector(clip)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-surface-container border border-outline-variant/30 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container-high hover:border-primary/40 transition cursor-pointer"
-            >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
-              Open in Timeline Studio Inspector
-            </button>
-          )}
 
           <button
             type="button"
