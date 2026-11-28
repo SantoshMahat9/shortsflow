@@ -1,3 +1,4 @@
+import type { ReframeLayout } from '../api';
 import React, { useRef, useState } from 'react';
 import {
   Clock,
@@ -20,6 +21,7 @@ interface CreateViewProps {
     captionTemplate: CaptionTemplateId;
     language: string;
     subtitleMode: SubtitleMode;
+    reframeMode: ReframeLayout;
     rightsConfirmed: boolean;
   }) => Promise<void>;
   onSubmitPathOrUrl: (params: {
@@ -31,6 +33,7 @@ interface CreateViewProps {
     captionTemplate: CaptionTemplateId;
     language: string;
     subtitleMode: SubtitleMode;
+    reframeMode: ReframeLayout;
   }) => Promise<void>;
   onOpenJob: (jobId: string) => void;
 }
@@ -70,6 +73,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [captionTemplate, setCaptionTemplate] = useState<CaptionTemplateId>('hormozi');
   const [language, setLanguage] = useState('en');
   const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('generate');
+  const [reframeMode, setReframeMode] = useState<ReframeLayout>('single');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,6 +109,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
           captionTemplate,
           language,
           subtitleMode,
+          reframeMode,
           rightsConfirmed,
         });
       } else if (sourceMode === 'local_path') {
@@ -118,6 +123,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
           captionTemplate,
           language,
           subtitleMode,
+          reframeMode,
         });
       } else {
         if (!ownedUrl.trim()) throw new Error('Enter an owned video URL.');
@@ -130,6 +136,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
           captionTemplate,
           language,
           subtitleMode,
+          reframeMode,
         });
       }
     } catch (err) {
@@ -345,6 +352,25 @@ export const CreateView: React.FC<CreateViewProps> = ({
               <option value="de">German (de)</option>
               <option value="hi">Hindi (hi)</option>
             </select>
+          </div>
+
+          <div className="rounded-2xl bg-surface-container-low border border-outline-variant/25 p-4 space-y-2">
+            <span className="text-xs font-semibold text-on-surface-variant block">Layout</span>
+            <select
+              value={reframeMode}
+              onChange={(e) => setReframeMode(e.target.value as ReframeLayout)}
+              className="w-full rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+            >
+              <option value="single">Face tracking (talking, podcasts)</option>
+              <option value="gaming">Gaming: facecam on top, gameplay below</option>
+              <option value="split">Two speakers stacked</option>
+              <option value="fit">Fit whole frame + blurred fill</option>
+            </select>
+            {reframeMode === 'gaming' && (
+              <p className="text-[11px] text-outline">
+                Finds the streamer facecam in each clip; clips without one use the full gameplay frame.
+              </p>
+            )}
           </div>
 
           <div className="rounded-2xl bg-surface-container-low border border-outline-variant/25 p-4 space-y-2">

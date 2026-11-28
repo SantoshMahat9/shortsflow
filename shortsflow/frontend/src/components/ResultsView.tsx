@@ -433,6 +433,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             key={clip.id}
             clip={clip}
             jobSubtitleMode={job.subtitle_mode ?? 'generate'}
+            jobLayout={job.reframe_mode ?? 'single'}
             onChanged={(updated) =>
               setJob((prev) =>
                 prev
@@ -575,13 +576,14 @@ const ClipCard: React.FC<{
   onOpenScheduleModal: (c: ClipRecord) => void;
   onOpenInspector?: (c: ClipRecord) => void;
   jobSubtitleMode?: SubtitleMode;
-}> = ({ clip, onChanged, onDeleted, onOpenScheduleModal, onOpenInspector, jobSubtitleMode = 'generate' }) => {
+  jobLayout?: ReframeLayout;
+}> = ({ clip, onChanged, onDeleted, onOpenScheduleModal, onOpenInspector, jobSubtitleMode = 'generate', jobLayout = 'single' }) => {
   const [hookTitle, setHookTitle] = useState(clip.hook_title);
   const [title, setTitle] = useState(clip.title);
   const [description, setDescription] = useState(clip.description);
   const [hashtagsText, setHashtagsText] = useState((clip.hashtags || []).join(' '));
   const [template, setTemplate] = useState<CaptionTemplateId>(clip.caption_template);
-  const [layout, setLayout] = useState<ReframeLayout>('single');
+  const [layout, setLayout] = useState<ReframeLayout>(jobLayout);
   const [captionMode, setCaptionMode] = useState<SubtitleMode>(jobSubtitleMode);
   const [busy, setBusy] = useState(false);
   const [renderVer, setRenderVer] = useState(0);
@@ -763,6 +765,7 @@ const ClipCard: React.FC<{
               className="rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 text-xs text-on-surface"
             >
               <option value="single">Face tracking</option>
+              <option value="gaming">Gaming (facecam)</option>
               <option value="split">Two speakers</option>
               <option value="fit">Fit + blur</option>
             </select>

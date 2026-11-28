@@ -48,6 +48,8 @@ export interface JobRecord {
   caption_template: CaptionTemplateId;
   language: string;
   subtitle_mode?: SubtitleMode;
+  /** Default layout for the job's clips (single = face tracking). */
+  reframe_mode?: 'single' | 'gaming' | 'split' | 'fit';
   status: string;
   stage: string;
   progress_pct: number;

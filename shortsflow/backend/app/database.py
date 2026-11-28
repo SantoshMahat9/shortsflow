@@ -45,6 +45,8 @@ def init_db(target_engine=None) -> None:
                 conn.execute(text("ALTER TABLE jobs ADD COLUMN is_autopilot BOOLEAN DEFAULT 0"))
             if "subtitle_mode" not in job_cols:
                 conn.execute(text("ALTER TABLE jobs ADD COLUMN subtitle_mode VARCHAR(16) DEFAULT 'generate'"))
+            if "reframe_mode" not in job_cols:
+                conn.execute(text("ALTER TABLE jobs ADD COLUMN reframe_mode VARCHAR(16) DEFAULT 'single'"))
             clip_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(clips)")).fetchall()}
             if "publish_error" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN publish_error TEXT"))

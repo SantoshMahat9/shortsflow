@@ -11,7 +11,7 @@ import type {
   YouTubeStatus,
 } from './types';
 
-export type ReframeLayout = 'single' | 'split' | 'fit' | 'manual';
+export type ReframeLayout = 'single' | 'gaming' | 'split' | 'fit' | 'manual';
 
 export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8010';
 
@@ -74,6 +74,7 @@ export async function uploadVideoJob(params: {
   captionTemplate: CaptionTemplateId;
   language: string;
   subtitleMode?: SubtitleMode;
+  reframeMode?: ReframeLayout;
   rightsConfirmed: boolean;
 }): Promise<JobRecord> {
   const form = new FormData();
@@ -83,6 +84,7 @@ export async function uploadVideoJob(params: {
   form.append('caption_template', params.captionTemplate);
   form.append('language', params.language);
   form.append('subtitle_mode', params.subtitleMode ?? 'generate');
+  form.append('reframe_mode', params.reframeMode ?? 'single');
   form.append('rights_confirmed', String(params.rightsConfirmed));
 
   const res = await fetch(`${API_BASE}/api/jobs/upload`, { method: 'POST', body: form });
@@ -99,6 +101,7 @@ export async function createJobFromPathOrUrl(params: {
   captionTemplate: CaptionTemplateId;
   language: string;
   subtitleMode?: SubtitleMode;
+  reframeMode?: ReframeLayout;
 }): Promise<JobRecord> {
   const res = await fetch(`${API_BASE}/api/jobs`, {
     method: 'POST',
@@ -112,6 +115,7 @@ export async function createJobFromPathOrUrl(params: {
       caption_template: params.captionTemplate,
       language: params.language,
       subtitle_mode: params.subtitleMode ?? 'generate',
+      reframe_mode: params.reframeMode ?? 'single',
     }),
   });
   if (!res.ok) await throwApiError(res, 'Failed to create job');
@@ -208,7 +212,7 @@ export interface StudioExportOptions {
   aspect_ratio?: '9:16' | '1:1' | '16:9';
   trim_start?: number;
   trim_end?: number;
-  reframe_mode?: 'auto-follow' | 'split' | 'fit' | 'manual';
+  reframe_mode?: 'auto-follow' | 'split' | 'fit' | 'gaming' | 'manual';
   manual_center_x?: number;
   caption_preset?: CaptionTemplateId;
   burn_captions?: boolean;

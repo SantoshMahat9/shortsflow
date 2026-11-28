@@ -26,6 +26,7 @@ from app.pipeline.orchestrator import (
     build_reframe_filter,
     load_brand_kit,
     plan_caption_mask,
+    plan_layout,
     rerender_clip_with_template,
     run_job_pipeline,
 )
@@ -48,6 +49,7 @@ from app.schemas import (
     SilenceDetectResponse,
     SilenceInterval,
     StudioExportRequest,
+    JobLayout,
     StudioExportResponse,
     SubtitleMode,
 )
@@ -202,6 +204,7 @@ def create_job_from_upload(
     caption_template: str = Form("hormozi"),
     language: str = Form("en"),
     subtitle_mode: SubtitleMode = Form("generate"),
+    reframe_mode: JobLayout = Form("single"),
     rights_confirmed: bool = Form(True),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -222,6 +225,7 @@ def create_job_from_upload(
         caption_template=caption_template,
         language=language,
         subtitle_mode=subtitle_mode,
+        reframe_mode=reframe_mode,
         status="PENDING",
         stage="queued",
         progress_pct=0,
@@ -275,6 +279,7 @@ def create_job_from_path_or_url(
         caption_template=payload.caption_template,
         language=payload.language,
         subtitle_mode=payload.subtitle_mode,
+        reframe_mode=payload.reframe_mode,
         status="PENDING",
         stage="queued",
         progress_pct=0,
@@ -448,15 +453,16 @@ def export_studio_clip(
         raise HTTPException(status_code=404, detail="Source video is no longer on disk")
 
     out_w, out_h = output_dimensions(payload.resolution, payload.aspect_ratio)
-    # Split stacks two 9:16-ish halves; for square/landscape output fall back to the full-frame fit layout.
+    # Stacked layouts (split, gaming) are vertical; square/landscape exports use the full-frame fit layout.
     reframe = payload.reframe_mode
-    if reframe == "split" and payload.aspect_ratio != "9:16":
+    if reframe in ("split", "gaming") and payload.aspect_ratio != "9:16":
         reframe = "fit"
     mask_band, _ = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, payload.subtitle_mode)
+    cam_rect, _ = plan_layout(src_video, clip.start_sec, clip.end_sec, reframe)
     crop_filter = build_reframe_filter(
         src_video, job, clip.start_sec, clip.end_sec,
         reframe_mode=reframe, manual_center_x=payload.manual_center_x, out_w=out_w, out_h=out_h,
-        mask_band=mask_band,
+        mask_band=mask_band, cam_rect=cam_rect,
     )
 
     if payload.words is not None:
@@ -697,6 +703,7 @@ def clip_custom_moment(
         rerender_clip_with_template(
             db=db, settings=settings, clip=new_clip, job=job, include_hook_banner=True,
             subtitle_mode=job.subtitle_mode or "generate",
+            reframe_mode=job.reframe_mode or "single",
         )
     except Exception as exc:
         logger.exception("Failed to render custom moment clip")

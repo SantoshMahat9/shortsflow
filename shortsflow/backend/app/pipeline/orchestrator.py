@@ -15,6 +15,7 @@ from app.pipeline.audio import (
 )
 from app.pipeline.captions import build_ass_subtitles, detect_burned_caption_band
 from app.pipeline.crop import build_caption_mask_filter, build_ffmpeg_crop_filter, detect_smoothed_crop_path
+from app.pipeline.gaming import build_gaming_filter, detect_facecam_region
 from app.pipeline.moments import find_moments_parallel
 from app.pipeline.render import render_clips_parallel, render_single_clip
 from app.pipeline.transcribe import transcribe_with_cache
@@ -73,17 +74,22 @@ def build_reframe_filter(
     out_w: int = 1080,
     out_h: int = 1920,
     mask_band: tuple[float, float] | None = None,
+    cam_rect: tuple[float, float, float, float] | None = None,
 ) -> str:
     """
     FFmpeg video filter for a reframing layout (optionally blurring a burned-in caption band first):
     - single / auto-follow / gaming / sports: face- and scene-aware tracking crop
     - manual: fixed crop centred at manual_center_x (0..1)
     - split: two-speaker stacked layout; fit: whole frame over a blurred fill (no face detection needed)
+    - gaming: facecam (cam_rect, from plan_layout) stacked over the gameplay; without a cam it falls back to fit
     """
     src_w = job.width or 1920
     src_h = job.height or 1080
-    if reframe_mode in ("split", "fit"):
-        crop = build_ffmpeg_crop_filter(src_w, src_h, [], out_w=out_w, out_h=out_h, reframe_mode=reframe_mode)
+    if reframe_mode == "gaming" and cam_rect is not None:
+        crop = build_gaming_filter(src_w, src_h, cam_rect, out_w=out_w, out_h=out_h)
+    elif reframe_mode in ("split", "fit", "gaming"):
+        mode = "fit" if reframe_mode == "gaming" else reframe_mode
+        crop = build_ffmpeg_crop_filter(src_w, src_h, [], out_w=out_w, out_h=out_h, reframe_mode=mode)
     else:
         if reframe_mode == "manual":
             centers = [(0.0, max(0.0, min(1.0, float(manual_center_x))))]
@@ -98,6 +104,25 @@ def build_reframe_filter(
     if mask_band is None:
         return crop
     return f"{build_caption_mask_filter(src_h, mask_band)}[cm_out];[cm_out]{crop}"
+
+
+def plan_layout(
+    src_video: Path, start_sec: float, end_sec: float, reframe_mode: str
+) -> tuple[tuple[float, float, float, float] | None, str | None]:
+    """For the gaming layout, find the facecam. Returns (cam_rect, note for the user)."""
+    if reframe_mode != "gaming":
+        return None, None
+    cam = detect_facecam_region(src_video, start_sec, end_sec)
+    if cam is None:
+        return None, "No facecam found in this clip, so the whole gameplay frame was used (Fit layout)."
+    corner = ("top" if cam[1] < 0.25 else "bottom" if cam[3] > 0.75 else "middle") + "-" + (
+        "left" if cam[0] < 0.25 else "right" if cam[2] > 0.75 else "centre")
+    return cam, f"Gaming layout: facecam ({corner}) on top, gameplay below."
+
+
+def join_notes(*notes: str | None) -> str | None:
+    text = " ".join(n for n in notes if n)
+    return text or None
 
 
 def plan_caption_mask(src_video: Path, start_sec: float, end_sec: float, subtitle_mode: str) -> tuple[tuple[float, float] | None, str | None]:
@@ -127,10 +152,12 @@ def rerender_clip_with_template(
     src_video = settings.resolve_path(job.video_path)
     if not src_video.exists():
         raise FileNotFoundError(f"Source video missing on disk: {src_video}")
-    mask_band, note = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, subtitle_mode)
+    mask_band, caption_note = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, subtitle_mode)
+    cam_rect, layout_note = plan_layout(src_video, clip.start_sec, clip.end_sec, reframe_mode)
+    note = join_notes(layout_note, caption_note)
     crop_filter = build_reframe_filter(
         src_video, job, clip.start_sec, clip.end_sec,
-        reframe_mode=reframe_mode, manual_center_x=manual_center_x, mask_band=mask_band,
+        reframe_mode=reframe_mode, manual_center_x=manual_center_x, mask_band=mask_band, cam_rect=cam_rect,
     )
     ass_text = build_ass_subtitles(
         words=list(clip.words or []),
@@ -296,9 +323,15 @@ def run_job_pipeline(
         brand = load_brand_kit(db)
         render_tasks: list[dict] = []
         subtitle_mode = job.subtitle_mode or "generate"
+        layout = job.reframe_mode or "single"
         for clip in clips:
-            mask_band, clip.render_note = plan_caption_mask(abs_video, clip.start_sec, clip.end_sec, subtitle_mode)
-            crop_filter = build_reframe_filter(abs_video, job, clip.start_sec, clip.end_sec, mask_band=mask_band)
+            mask_band, caption_note = plan_caption_mask(abs_video, clip.start_sec, clip.end_sec, subtitle_mode)
+            cam_rect, layout_note = plan_layout(abs_video, clip.start_sec, clip.end_sec, layout)
+            clip.render_note = join_notes(layout_note, caption_note)
+            crop_filter = build_reframe_filter(
+                abs_video, job, clip.start_sec, clip.end_sec,
+                reframe_mode=layout, mask_band=mask_band, cam_rect=cam_rect,
+            )
             ass_text = build_ass_subtitles(
                 words=list(clip.words or []),
                 clip_start_sec=clip.start_sec,

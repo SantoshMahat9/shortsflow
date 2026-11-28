@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 CaptionTemplateId = Literal["hormozi", "karaoke", "beast", "box", "clean"]
 ClipLengthPreset = Literal["<30s", "30-60s", "60-90s", "auto"]
 SubtitleMode = Literal["generate", "replace", "original"]
+JobLayout = Literal["single", "gaming", "split", "fit"]
 
 
 class CreateJobFromPathOrUrl(BaseModel):
@@ -19,6 +20,7 @@ class CreateJobFromPathOrUrl(BaseModel):
     caption_template: CaptionTemplateId = "hormozi"
     language: str = "en"
     subtitle_mode: SubtitleMode = "generate"
+    reframe_mode: JobLayout = "single"
 
 
 class ClipUpdate(BaseModel):
@@ -167,7 +169,7 @@ class StudioExportRequest(BaseModel):
     aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
     trim_start: float | None = None
     trim_end: float | None = None
-    reframe_mode: str = "auto-follow"  # auto-follow | split | fit | manual
+    reframe_mode: str = "auto-follow"  # auto-follow | split | fit | gaming | manual
     manual_center_x: float = Field(default=0.5, ge=0.0, le=1.0)
     caption_preset: CaptionTemplateId = "hormozi"
     burn_captions: bool = True
@@ -202,6 +204,7 @@ class JobOut(BaseModel):
     caption_template: str
     language: str
     subtitle_mode: str = "generate"
+    reframe_mode: str = "single"
     status: str
     stage: str
     progress_pct: int

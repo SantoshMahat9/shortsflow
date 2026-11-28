@@ -94,6 +94,8 @@ class Job(Base):
     language: Mapped[str] = mapped_column(String(16), default="en")
     # generate: add captions | replace: blur burned-in captions, then add new | original: keep source captions
     subtitle_mode: Mapped[str] = mapped_column(String(16), default="generate")
+    # Default layout for this job's clips: single (face tracking) | gaming | split | fit
+    reframe_mode: Mapped[str] = mapped_column(String(16), default="single")
 
     status: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)
     stage: Mapped[str] = mapped_column(String(64), default="queued")
