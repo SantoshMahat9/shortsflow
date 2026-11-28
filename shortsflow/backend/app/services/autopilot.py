@@ -105,7 +105,8 @@ def handle_autopilot_post_pipeline(db: Session, settings: Settings, job: Job) ->
         slot = find_next_available_slot(
             db,
             daily_limit=auto_cfg.daily_post_limit,
-            preferred_hour_utc=auto_cfg.default_publish_hour,
+            preferred_hour=auto_cfg.default_publish_hour,
+            tz_name=auto_cfg.timezone,
         )
         clip.approved = True
         clip.status = "APPROVED"

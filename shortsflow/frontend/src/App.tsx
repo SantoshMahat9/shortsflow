@@ -288,6 +288,11 @@ export default function App() {
       .then((cfg) => {
         setAutoSettings(cfg);
         if (cfg.brand_kit) setBrandKit({ ...INITIAL_BRAND_KIT, ...cfg.brand_kit });
+        // Daily posting limits count days in the creator's own time zone: keep the backend in sync.
+        const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (browserTz && cfg.timezone !== browserTz) {
+          updateAutomationSettings({ timezone: browserTz }).then(setAutoSettings).catch(() => {});
+        }
       })
       .catch(() => {});
     refreshJobs();

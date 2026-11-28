@@ -1,10 +1,12 @@
 from datetime import datetime
 from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 CaptionTemplateId = Literal["hormozi", "karaoke", "beast", "box", "clean"]
 ClipLengthPreset = Literal["<30s", "30-60s", "60-90s", "auto"]
+SubtitleMode = Literal["generate", "replace", "original"]
 
 
 class CreateJobFromPathOrUrl(BaseModel):
@@ -16,6 +18,7 @@ class CreateJobFromPathOrUrl(BaseModel):
     clip_length: ClipLengthPreset = "30-60s"
     caption_template: CaptionTemplateId = "hormozi"
     language: str = "en"
+    subtitle_mode: SubtitleMode = "generate"
 
 
 class ClipUpdate(BaseModel):
@@ -31,7 +34,7 @@ class ClipRerenderRequest(BaseModel):
     caption_template: CaptionTemplateId | None = None
     hook_title: str | None = None
     reframe_mode: Literal["single", "split", "fit", "gaming", "sports", "manual"] = "single"
-    subtitle_mode: Literal["original", "replace", "generate"] = "generate"
+    subtitle_mode: SubtitleMode = "generate"
     include_hook_banner: bool = False
     manual_center_x: float = Field(default=0.5, ge=0.0, le=1.0)
 
@@ -67,6 +70,18 @@ class AutomationSettingsUpdate(BaseModel):
     default_language: str | None = None
     default_publish_hour: int | None = Field(default=None, ge=0, le=23)
     brand_kit: BrandKit | None = None
+    timezone: str | None = Field(default=None, max_length=64)
+
+    @field_validator("timezone")
+    @classmethod
+    def _valid_timezone(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"Unknown time zone '{v}'") from exc
+        return v
 
 
 class AutomationSettingsOut(BaseModel):
@@ -80,6 +95,7 @@ class AutomationSettingsOut(BaseModel):
     default_language: str
     default_publish_hour: int
     brand_kit: BrandKit | None = None
+    timezone: str = "UTC"
 
     model_config = {"from_attributes": True}
 
@@ -115,6 +131,7 @@ class ClipOut(BaseModel):
     video_path: str | None
     thumbnail_path: str | None
     error_message: str | None
+    render_note: str | None = None
     scheduled_at: datetime | None
     youtube_video_id: str | None
     publish_status: str | None
@@ -154,7 +171,7 @@ class StudioExportRequest(BaseModel):
     manual_center_x: float = Field(default=0.5, ge=0.0, le=1.0)
     caption_preset: CaptionTemplateId = "hormozi"
     burn_captions: bool = True
-    subtitle_mode: str = "generate"  # original | replace | generate
+    subtitle_mode: SubtitleMode = "generate"
     words: list[dict] | None = None
     words_relative: bool = False  # True when `words` times are relative to the clip start (Studio editor)
     broll_items: list[dict] = Field(default_factory=list)
@@ -184,6 +201,7 @@ class JobOut(BaseModel):
     clip_length: str
     caption_template: str
     language: str
+    subtitle_mode: str = "generate"
     status: str
     stage: str
     progress_pct: int

@@ -1,17 +1,33 @@
+from dataclasses import dataclass
 import hashlib
 import logging
 import math
+import os
 import re
+import threading
 from typing import Any
 
 from app.pipeline.moments import snap_to_sentence_pauses
 
 logger = logging.getLogger(__name__)
 
-_EMBEDDER = None
+_EMBEDDER = None  # None = not tried yet, False = unavailable (offline / not installed)
+_EMBEDDER_LOCK = threading.Lock()
 
-# Hits below this cosine similarity are noise (hash collisions / shared filler words), not matches.
-MIN_RELEVANCE = 0.12
+
+@dataclass(frozen=True)
+class _Scale:
+    """How to read cosine similarity for one embedding backend."""
+    min_relevance: float  # below this a hit is noise, not a match
+    floor: float          # similarity shown as 0% relevance
+    ceiling: float        # similarity shown as 100% relevance
+
+
+# Hashed keyword vectors: any shared term is a real signal; collisions add noise up to ~0.1.
+HASH_SCALE = _Scale(min_relevance=0.12, floor=0.0, ceiling=1.0)
+# bge-small-en-v1.5 scores everything 0.3-0.5 and real matches 0.55+ (measured on sample transcripts).
+MODEL_SCALE = _Scale(min_relevance=0.52, floor=0.45, ceiling=0.75)
+MIN_RELEVANCE = HASH_SCALE.min_relevance
 
 _STOPWORDS = frozenset(
     "a an and are as at be but by do for from have he her his i if in is it its me my of on or our "
@@ -53,28 +69,50 @@ def _hash_embed(text: str, dim: int = 384) -> list[float]:
     return vec
 
 
-def embed_texts(texts: list[str], model_name: str = "sentence-transformers/all-MiniLM-L6-v2", dim: int = 384) -> list[list[float]]:
-    """Generate 384-d embeddings using sentence-transformers with deterministic hashing fallback."""
+def _get_embedder():
+    """Load the fastembed ONNX model once (downloads ~67MB into storage/models on first use)."""
     global _EMBEDDER
-    if not texts:
-        return []
+    if _EMBEDDER is not None:
+        return _EMBEDDER
+    with _EMBEDDER_LOCK:
+        if _EMBEDDER is not None:
+            return _EMBEDDER
+        from app.config import get_settings
 
-    if _EMBEDDER is None:
-        try:
-            from sentence_transformers import SentenceTransformer
-
-            _EMBEDDER = SentenceTransformer(model_name, local_files_only=True)
-        except Exception:
+        cfg = get_settings()
+        if cfg.SEARCH_EMBEDDINGS == "hash":
             _EMBEDDER = False
-
-    if _EMBEDDER:
+            return _EMBEDDER
         try:
-            vectors = _EMBEDDER.encode(texts, normalize_embeddings=True)
-            return [[float(x) for x in v[:dim]] for v in vectors]
-        except Exception as exc:
-            logger.warning("SentenceTransformer encoding failed (%s); using hash embedding.", exc)
+            os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
+            from fastembed import TextEmbedding
 
-    return [_hash_embed(t, dim=dim) for t in texts]
+            cache_dir = cfg.storage_root / "models"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            _EMBEDDER = TextEmbedding(cfg.EMBEDDING_MODEL, cache_dir=str(cache_dir))
+            logger.info("Semantic search model ready: %s", cfg.EMBEDDING_MODEL)
+        except Exception as exc:
+            logger.warning("Semantic search model unavailable (%s); using keyword hashing.", exc)
+            _EMBEDDER = False
+    return _EMBEDDER
+
+
+def warm_up_embedder() -> None:
+    """Load (and if needed download) the model in the background so the first search is fast."""
+    threading.Thread(target=_get_embedder, daemon=True).start()
+
+
+def embed_query_and_passages(query: str, passages: list[str]) -> tuple[list[float], list[list[float]], _Scale]:
+    """Embed a search query and transcript passages with the model, or hashed keywords as a fallback."""
+    model = _get_embedder()
+    if model:
+        try:
+            q = next(iter(model.query_embed([query])))
+            ps = list(model.passage_embed(passages))
+            return [float(x) for x in q], [[float(x) for x in v] for v in ps], MODEL_SCALE
+        except Exception as exc:
+            logger.warning("Semantic embedding failed (%s); using keyword hashing.", exc)
+    return _hash_embed(query), [_hash_embed(t) for t in passages], HASH_SCALE
 
 
 def cosine_similarity(a: list[float], b: list[float]) -> float:
@@ -135,9 +173,8 @@ def search_transcript_moments(
     if not eval_chunks:
         return []
 
-    query_vec = embed_texts([query])[0]
     chunk_texts = [c["text"] for c in eval_chunks]
-    chunk_vectors = embed_texts(chunk_texts)
+    query_vec, chunk_vectors, scale = embed_query_and_passages(query, chunk_texts)
 
     scored: list[tuple[dict, float]] = []
     for c, vec in zip(eval_chunks, chunk_vectors):
@@ -145,7 +182,7 @@ def search_transcript_moments(
         scored.append((c, sim))
 
     scored.sort(key=lambda item: item[1], reverse=True)
-    candidates = [item for item in scored if item[1] >= MIN_RELEVANCE][: max(top_k * 3, 6)]
+    candidates = [item for item in scored if item[1] >= scale.min_relevance][: max(top_k * 3, 6)]
 
     hits: list[dict[str, Any]] = []
     for chunk, sim in candidates:
@@ -185,7 +222,7 @@ def search_transcript_moments(
             "end_sec": round(snapped_e, 2),
             "duration": round(snapped_e - snapped_s, 2),
             "score": round(max(0.0, min(1.0, sim)), 4),
-            "relevance_pct": int(round(max(0.0, min(1.0, sim)) * 100)),
+            "relevance_pct": int(round(100 * max(0.0, min(1.0, (sim - scale.floor) / (scale.ceiling - scale.floor))))),
             "text": excerpt_text,
             "suggested_title": f"Moment: {query.strip().title()[:40]}",
         })

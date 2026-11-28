@@ -31,7 +31,7 @@ import {
 } from '../api';
 import type { ReframeLayout } from '../api';
 import { toLocalInputValue } from '../utils/localTime';
-import type { CaptionTemplateId, ClipRecord, JobRecord, MomentSearchHit } from '../types';
+import type { CaptionTemplateId, ClipRecord, JobRecord, MomentSearchHit, SubtitleMode } from '../types';
 
 interface ResultsViewProps {
   jobId: string;
@@ -432,6 +432,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
           <ClipCard
             key={clip.id}
             clip={clip}
+            jobSubtitleMode={job.subtitle_mode ?? 'generate'}
             onChanged={(updated) =>
               setJob((prev) =>
                 prev
@@ -573,13 +574,15 @@ const ClipCard: React.FC<{
   onDeleted: (id: string) => void;
   onOpenScheduleModal: (c: ClipRecord) => void;
   onOpenInspector?: (c: ClipRecord) => void;
-}> = ({ clip, onChanged, onDeleted, onOpenScheduleModal, onOpenInspector }) => {
+  jobSubtitleMode?: SubtitleMode;
+}> = ({ clip, onChanged, onDeleted, onOpenScheduleModal, onOpenInspector, jobSubtitleMode = 'generate' }) => {
   const [hookTitle, setHookTitle] = useState(clip.hook_title);
   const [title, setTitle] = useState(clip.title);
   const [description, setDescription] = useState(clip.description);
   const [hashtagsText, setHashtagsText] = useState((clip.hashtags || []).join(' '));
   const [template, setTemplate] = useState<CaptionTemplateId>(clip.caption_template);
   const [layout, setLayout] = useState<ReframeLayout>('single');
+  const [captionMode, setCaptionMode] = useState<SubtitleMode>(jobSubtitleMode);
   const [busy, setBusy] = useState(false);
   const [renderVer, setRenderVer] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -650,6 +653,7 @@ const ClipCard: React.FC<{
         hook_title: hookTitle,
         include_hook_banner: false,
         reframe_mode: layout,
+        subtitle_mode: captionMode,
       });
       setRenderVer((v) => v + 1);
       onChanged(updated);
@@ -706,6 +710,11 @@ const ClipCard: React.FC<{
         )}
       </div>
 
+      {clip.render_note && (
+        <div className="border-b border-outline-variant/20 bg-surface-container px-4 py-1.5 text-[11px] text-on-surface-variant">
+          {clip.render_note}
+        </div>
+      )}
       <div className="flex flex-1 flex-col justify-between p-4 space-y-3">
         <div className="space-y-2">
           <div className="flex items-center gap-1.5">
@@ -735,7 +744,7 @@ const ClipCard: React.FC<{
             onChange={(e) => setHashtagsText(e.target.value)}
             className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 font-code text-[11px] text-primary focus:border-primary focus:outline-none"
           />
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={template}
               onChange={(e) => setTemplate(e.target.value as CaptionTemplateId)}
@@ -756,6 +765,16 @@ const ClipCard: React.FC<{
               <option value="single">Face tracking</option>
               <option value="split">Two speakers</option>
               <option value="fit">Fit + blur</option>
+            </select>
+            <select
+              value={captionMode}
+              onChange={(e) => setCaptionMode(e.target.value as SubtitleMode)}
+              title="What to do with captions already burned into the source video (next Re-render)"
+              className="rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 text-xs text-on-surface"
+            >
+              <option value="generate">New captions</option>
+              <option value="replace">Hide old + new</option>
+              <option value="original">Keep original</option>
             </select>
             {dirty && (
               <button

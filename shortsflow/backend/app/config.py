@@ -32,6 +32,11 @@ class Settings(BaseSettings):
     TRANSCRIBE_BACKEND: Literal["groq", "local"] = "groq"
     LOCAL_WHISPER_MODEL: str = "base"
 
+    # Transcript search: "auto" uses a local ONNX embedding model (fastembed, ~67MB download on first
+    # use, cached in STORAGE_DIR/models) and falls back to keyword hashing; "hash" skips the model.
+    SEARCH_EMBEDDINGS: Literal["auto", "hash"] = "auto"
+    EMBEDDING_MODEL: str = "BAAI/bge-small-en-v1.5"
+
     GOOGLE_CLIENT_ID: str = ""
     GOOGLE_CLIENT_SECRET: str = ""
     GOOGLE_REDIRECT_URI: str = "http://localhost:8010/api/youtube/oauth/callback"

@@ -43,11 +43,17 @@ def init_db(target_engine=None) -> None:
             job_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(jobs)")).fetchall()}
             if "is_autopilot" not in job_cols:
                 conn.execute(text("ALTER TABLE jobs ADD COLUMN is_autopilot BOOLEAN DEFAULT 0"))
+            if "subtitle_mode" not in job_cols:
+                conn.execute(text("ALTER TABLE jobs ADD COLUMN subtitle_mode VARCHAR(16) DEFAULT 'generate'"))
             clip_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(clips)")).fetchall()}
             if "publish_error" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN publish_error TEXT"))
             if "editor_state" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN editor_state JSON"))
+            if "render_note" not in clip_cols:
+                conn.execute(text("ALTER TABLE clips ADD COLUMN render_note TEXT"))
             settings_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(automation_settings)")).fetchall()}
             if "brand_kit" not in settings_cols:
                 conn.execute(text("ALTER TABLE automation_settings ADD COLUMN brand_kit JSON"))
+            if "timezone" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN timezone VARCHAR(64) DEFAULT 'UTC'"))

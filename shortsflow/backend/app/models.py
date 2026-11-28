@@ -56,6 +56,8 @@ class AutomationSettings(Base):
     default_language: Mapped[str] = mapped_column(String(16), default="en")
     default_publish_hour: Mapped[int] = mapped_column(Integer, default=15)
     brand_kit: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # None until the user saves one
+    # IANA zone (e.g. "Asia/Kathmandu"): daily post limits and Autopilot slots use this calendar day/hour.
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
 
 
@@ -90,6 +92,8 @@ class Job(Base):
     clip_length: Mapped[str] = mapped_column(String(16), default="30-60s")
     caption_template: Mapped[str] = mapped_column(String(32), default="hormozi")
     language: Mapped[str] = mapped_column(String(16), default="en")
+    # generate: add captions | replace: blur burned-in captions, then add new | original: keep source captions
+    subtitle_mode: Mapped[str] = mapped_column(String(16), default="generate")
 
     status: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)
     stage: Mapped[str] = mapped_column(String(64), default="queued")
@@ -131,6 +135,7 @@ class Clip(Base):
     video_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     thumbnail_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    render_note: Mapped[str | None] = mapped_column(Text, nullable=True)  # e.g. what replace-captions did
 
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     youtube_video_id: Mapped[str | None] = mapped_column(String(64), nullable=True)

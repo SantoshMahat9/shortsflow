@@ -164,53 +164,128 @@ def group_words_for_captions(words: list[dict], max_words: int = 4, max_gap_sec:
     return groups
 
 
-def detect_hardcoded_subtitles(video_path: Path, start_sec: float = 0.0, duration: float = 30.0) -> tuple[bool, float]:
+def _caption_stroke_mask(frame_bgr: np.ndarray) -> np.ndarray:
     """
-    Detects if the source video has burned-in subtitles by sampling frames in the bottom 25% region
-    and computing horizontal edge gradient density and stroke variance.
-    Returns (has_subtitles, confidence).
+    Pixels that look like caption lettering: an edge with bright white/yellow fill on one side and a
+    dark outline/shadow on the other. Scenery (white lines on grass, sky behind branches) has bright
+    edges but rarely a near-black outline, which is what separates it from burned-in captions.
     """
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    h_ch, s_ch, v_ch = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
+    white = (v_ch > 185) & (s_ch < 70)
+    yellow = (h_ch >= 18) & (h_ch <= 38) & (s_ch > 110) & (v_ch > 170)
+    dark = v_ch < 60
+    kernel = np.ones((3, 3), np.uint8)
+    near_fill = cv2.dilate((white | yellow).astype(np.uint8), kernel) > 0
+    near_dark = cv2.dilate(dark.astype(np.uint8), kernel) > 0
+    edges = cv2.Canny(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY), 90, 200) > 0
+    return edges & near_fill & near_dark
+
+
+def _longest_text_run(band_mask: np.ndarray, max_gap: int = 10) -> int:
+    """Longest horizontal run of stroke-bearing columns, bridging letter/word gaps up to max_gap px."""
+    cols = band_mask.any(axis=0)
+    best = run = gap = 0
+    for c in cols:
+        if c:
+            run += gap + 1 if run else 1
+            gap = 0
+        elif run:
+            gap += 1
+            if gap > max_gap:
+                best = max(best, run)
+                run = gap = 0
+    return max(best, run)
+
+
+def detect_burned_caption_band(
+    video_path: Path,
+    start_sec: float = 0.0,
+    duration: float = 30.0,
+    max_frames: int = 14,
+) -> tuple[float, float] | None:
+    """
+    Locate burned-in captions/banners in the source video.
+    Returns the band as (top, bottom) fractions of frame height, padded a little, or None.
+
+    A band qualifies when, in the top 30% or bottom 45% of the frame:
+    - many rows hold dense caption-like strokes (bright letters with dark outlines) in >=35% of frames, and
+    - the lettering changes between sampled frames (captions move on; static scenery and logos do not), and
+    - the strokes form one continuous line of text (a long packed run), not scattered bright objects.
+    """
+    w, h = 480, 270
+    duration = max(1.0, float(duration))
+    fps = min(1.0, max_frames / duration)
     try:
         ffmpeg_bin, _ = resolve_ffmpeg_binaries()
-        w, h = 320, 180
-        frame_bytes = w * h * 3
-        cmd = [
-            ffmpeg_bin,
-            "-ss", f"{max(0.0, start_sec):.3f}",
-            "-i", str(video_path),
-            "-t", f"{min(duration, 15.0):.3f}",
-            "-vf", f"fps=1.0,scale={w}:{h}",
-            "-f", "rawvideo",
-            "-pix_fmt", "bgr24",
-            "-v", "error",
-            "-",
-        ]
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        densities: list[float] = []
-        while True:
-            buf = proc.stdout.read(frame_bytes)
-            if len(buf) < frame_bytes:
-                break
-            frame = np.frombuffer(buf, dtype=np.uint8).reshape((h, w, 3))
-            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-            # Inspect bottom 22% of frame
-            bot = gray[int(h * 0.78):, :]
-            edges = cv2.Canny(bot, 100, 200)
-            density = float(edges.sum()) / float(bot.size * 255)
-            densities.append(density)
-        proc.stdout.close()
-        proc.wait()
-
-        if not densities:
-            return False, 0.0
-
-        # Subtitles typically exhibit high edge density (>0.035) sustained across frames
-        avg_density = sum(densities) / len(densities)
-        has_sub = avg_density > 0.038
-        return has_sub, round(min(1.0, avg_density / 0.04), 2)
+        proc = subprocess.run(
+            [ffmpeg_bin, "-v", "error", "-ss", f"{max(0.0, start_sec):.3f}", "-i", str(video_path),
+             "-t", f"{duration:.3f}", "-vf", f"fps={fps:.4f},scale={w}:{h}",
+             "-frames:v", str(max_frames), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+            capture_output=True, check=False,
+        )
+        raw = proc.stdout or b""
     except Exception as exc:
-        logger.debug("Subtitle detection error (%s)", exc)
-        return False, 0.0
+        logger.debug("Caption band detection failed (%s)", exc)
+        return None
+    n = len(raw) // (w * h * 3)
+    if n < 3:
+        return None
+
+    frames = np.frombuffer(raw[: n * w * h * 3], dtype=np.uint8).reshape((n, h, w, 3))
+    masks = np.stack([_caption_stroke_mask(f) for f in frames])  # (frames, rows, cols)
+    active = (masks.sum(axis=2) / float(w)) > 0.04                # caption-dense rows per frame
+    persistence = active.mean(axis=0)
+    rows = persistence >= 0.35
+
+    # Contiguous runs of caption rows (tolerating small gaps between text lines).
+    bands: list[tuple[int, int]] = []
+    y = 0
+    while y < h:
+        if not rows[y]:
+            y += 1
+            continue
+        y0 = y
+        gap = 0
+        while y < h and gap <= 4:
+            gap = 0 if rows[y] else gap + 1
+            y += 1
+        bands.append((y0, y - gap))
+
+    best: tuple[float, int, int] | None = None
+    for y0, y1 in bands:
+        height = y1 - y0
+        top_frac, bot_frac = y0 / h, y1 / h
+        if not (bot_frac <= 0.30 or top_frac >= 0.55) or height < 0.02 * h or height > 0.30 * h:
+            continue
+        # Does the lettering inside the band actually change over time?
+        band = masks[:, y0:y1, :]
+        changes = 0
+        for a, b in zip(band, band[1:]):
+            union = np.logical_or(a, b).sum()
+            if union and np.logical_xor(a, b).sum() / union > 0.35:
+                changes += 1
+        if changes / max(1, n - 1) < 0.25:
+            continue
+        # Captions read as a continuous line of letters in the frames where the band is active.
+        active_frames = [f for f in range(n) if active[f, y0:y1].any()]
+        runs = sorted(_longest_text_run(band[f]) for f in active_frames)
+        if not runs or runs[len(runs) // 2] < 0.15 * w:
+            continue
+        score = float(persistence[y0:y1].mean()) * height
+        if best is None or score > best[0]:
+            best = (score, y0, y1)
+    if best is None:
+        return None
+    _, y0, y1 = best
+    pad = 0.025
+    return max(0.0, y0 / h - pad), min(1.0, y1 / h + pad)
+
+
+def detect_hardcoded_subtitles(video_path: Path, start_sec: float = 0.0, duration: float = 30.0) -> tuple[bool, float]:
+    """Backwards-compatible wrapper: (has_burned_captions, band_height_fraction)."""
+    band = detect_burned_caption_band(video_path, start_sec, duration)
+    return (band is not None, round(band[1] - band[0], 3) if band else 0.0)
 
 
 def build_ass_subtitles(

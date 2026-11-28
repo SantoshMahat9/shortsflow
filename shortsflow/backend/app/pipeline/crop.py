@@ -371,3 +371,25 @@ def build_ffmpeg_crop_filter(
     terms.append(f"gte(t,{keyframes[-1][0]:.2f})*{keyframes[-1][1]}")
     x_expr = "+".join(terms)
     return f"crop={crop_w}:{crop_h}:'{x_expr}':{y_off},scale={out_w}:{out_h}:flags=bilinear,setsar=1"
+
+
+def build_caption_mask_filter(src_h: int, band: tuple[float, float]) -> str:
+    """
+    Blur a full-width horizontal band of the SOURCE frame (burned-in captions) before reframing.
+    `band` is (top, bottom) as fractions of frame height, from detect_burned_caption_band.
+    Returns a filtergraph with one unlabeled input and output, so it can be chained before a crop graph.
+    """
+    y0 = max(0, int(band[0] * src_h))
+    y1 = min(src_h, int(round(band[1] * src_h)))
+    by = y0 - (y0 % 2)
+    bh = max(8, y1 - by)
+    bh -= bh % 2
+    bh = min(bh, src_h - by - ((src_h - by) % 2))
+    luma = max(1, min(24, bh // 2 - 1))
+    chroma = max(1, min(12, bh // 4 - 1))
+    return (
+        f"split=2[cm_a][cm_b];"
+        f"[cm_b]crop=iw:{bh}:0:{by},"
+        f"boxblur=luma_radius={luma}:luma_power=3:chroma_radius={chroma}:chroma_power=3[cm_bl];"
+        f"[cm_a][cm_bl]overlay=0:{by}"
+    )

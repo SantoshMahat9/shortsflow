@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -30,8 +31,19 @@ def get_or_create_settings(db: Session, settings: Settings) -> AutomationSetting
     return row
 
 
-def count_posts_on_date(db: Session, target_day: date, exclude_clip_id: str | None = None) -> int:
-    """Count scheduled or published Shorts on a UTC calendar date."""
+def resolve_zone(tz_name: str | None) -> ZoneInfo:
+    """ZoneInfo for a stored IANA name, falling back to UTC for empty/unknown values."""
+    try:
+        return ZoneInfo(tz_name or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return ZoneInfo("UTC")
+
+
+def count_posts_on_date(
+    db: Session, target_day: date, exclude_clip_id: str | None = None, tz_name: str | None = "UTC"
+) -> int:
+    """Count scheduled or published Shorts on a calendar date in the creator's time zone."""
+    zone = resolve_zone(tz_name)
     clips = list(db.scalars(select(Clip).where(Clip.scheduled_at.is_not(None))))
     total = 0
     for c in clips:
@@ -41,7 +53,7 @@ def count_posts_on_date(db: Session, target_day: date, exclude_clip_id: str | No
             dt = c.scheduled_at
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
-            if dt.astimezone(timezone.utc).date() == target_day:
+            if dt.astimezone(zone).date() == target_day:
                 total += 1
     return total
 
@@ -49,30 +61,27 @@ def count_posts_on_date(db: Session, target_day: date, exclude_clip_id: str | No
 def find_next_available_slot(
     db: Session,
     daily_limit: int,
-    preferred_hour_utc: int = 15,
+    preferred_hour: int = 15,
     start_from: datetime | None = None,
+    tz_name: str | None = "UTC",
 ) -> datetime:
-    """Allocate the earliest future date-time slot that respects daily_limit."""
+    """Earliest future slot respecting daily_limit; days and preferred_hour are in the creator's time zone."""
+    zone = resolve_zone(tz_name)
     now = start_from or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
+    local_now = now.astimezone(zone)
 
     for day_offset in range(0, 90):
-        candidate_day = (now + timedelta(days=day_offset)).date()
-        count = count_posts_on_date(db, candidate_day)
+        candidate_day = (local_now + timedelta(days=day_offset)).date()
+        count = count_posts_on_date(db, candidate_day, tz_name=tz_name)
         if count < max(1, daily_limit):
             slot = datetime(
-                candidate_day.year,
-                candidate_day.month,
-                candidate_day.day,
-                preferred_hour_utc,
-                0,
-                0,
-                tzinfo=timezone.utc,
+                candidate_day.year, candidate_day.month, candidate_day.day, preferred_hour, 0, 0, tzinfo=zone
             ) + timedelta(minutes=count * 45)
             if slot <= now:
                 slot = now + timedelta(minutes=10 + count * 15)
-            return slot
+            return slot.astimezone(timezone.utc)
 
     return now + timedelta(days=90)
 

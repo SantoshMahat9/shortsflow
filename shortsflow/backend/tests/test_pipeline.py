@@ -92,3 +92,35 @@ def test_pipeline_failure_and_retry_from_failed_stage(tmp_path):
         )
         assert done.status == "COMPLETED"
         assert calls == ["MOMENTS_OK", "RENDER"]
+
+
+def test_jobs_interrupted_by_restart_become_retryable(tmp_path, monkeypatch):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app import main as main_mod
+    from app.database import init_db
+    from app.models import Clip, Job
+
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    init_db(engine)
+    Session = sessionmaker(bind=engine)
+    monkeypatch.setattr(main_mod, "SessionLocal", Session)
+    with Session() as db:
+        db.add_all([
+            Job(id="run", title="a", source_type="upload", status="TRANSCRIBE"),
+            Job(id="queued", title="b", source_type="upload", status="PENDING"),
+            Job(id="done", title="c", source_type="upload", status="COMPLETED"),
+            Clip(id="c1", job_id="run", start_sec=0, end_sec=5, title="x", status="RENDERING"),
+        ])
+        db.commit()
+
+    assert main_mod.recover_interrupted_jobs() == 2
+    with Session() as db:
+        run = db.get(Job, "run")
+        assert (run.status, run.failed_stage) == ("FAILED", "TRANSCRIBE")
+        assert "Retry" in run.error_message
+        assert db.get(Job, "queued").failed_stage == "INGEST"
+        assert db.get(Job, "done").status == "COMPLETED"
+        assert db.get(Clip, "c1").status == "FAILED"

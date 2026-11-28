@@ -7,6 +7,7 @@ import type {
   HealthInfo,
   JobRecord,
   MomentSearchResponse,
+  SubtitleMode,
   YouTubeStatus,
 } from './types';
 
@@ -72,6 +73,7 @@ export async function uploadVideoJob(params: {
   clipLength: ClipLengthPreset;
   captionTemplate: CaptionTemplateId;
   language: string;
+  subtitleMode?: SubtitleMode;
   rightsConfirmed: boolean;
 }): Promise<JobRecord> {
   const form = new FormData();
@@ -80,6 +82,7 @@ export async function uploadVideoJob(params: {
   form.append('clip_length', params.clipLength);
   form.append('caption_template', params.captionTemplate);
   form.append('language', params.language);
+  form.append('subtitle_mode', params.subtitleMode ?? 'generate');
   form.append('rights_confirmed', String(params.rightsConfirmed));
 
   const res = await fetch(`${API_BASE}/api/jobs/upload`, { method: 'POST', body: form });
@@ -95,6 +98,7 @@ export async function createJobFromPathOrUrl(params: {
   clipLength: ClipLengthPreset;
   captionTemplate: CaptionTemplateId;
   language: string;
+  subtitleMode?: SubtitleMode;
 }): Promise<JobRecord> {
   const res = await fetch(`${API_BASE}/api/jobs`, {
     method: 'POST',
@@ -107,6 +111,7 @@ export async function createJobFromPathOrUrl(params: {
       clip_length: params.clipLength,
       caption_template: params.captionTemplate,
       language: params.language,
+      subtitle_mode: params.subtitleMode ?? 'generate',
     }),
   });
   if (!res.ok) await throwApiError(res, 'Failed to create job');
@@ -138,7 +143,7 @@ export async function rerenderClip(
     caption_template?: CaptionTemplateId;
     hook_title?: string;
     reframe_mode?: ReframeLayout;
-    subtitle_mode?: 'original' | 'replace' | 'generate';
+    subtitle_mode?: SubtitleMode;
     include_hook_banner?: boolean;
     manual_center_x?: number;
   }
@@ -207,7 +212,7 @@ export interface StudioExportOptions {
   manual_center_x?: number;
   caption_preset?: CaptionTemplateId;
   burn_captions?: boolean;
-  subtitle_mode?: 'original' | 'replace' | 'generate';
+  subtitle_mode?: SubtitleMode;
   /** Edited transcript words; set words_relative when times are relative to the clip start. */
   words?: { word: string; start: number; end: number }[];
   words_relative?: boolean;

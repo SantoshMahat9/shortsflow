@@ -2,6 +2,8 @@ import type { BrandKitConfig } from './types/studio';
 
 export type CaptionTemplateId = 'hormozi' | 'karaoke' | 'beast' | 'box' | 'clean';
 export type ClipLengthPreset = '<30s' | '30-60s' | '60-90s' | 'auto';
+/** generate: add captions | replace: blur captions burned into the source, add new | original: keep them */
+export type SubtitleMode = 'generate' | 'replace' | 'original';
 export type NavTab = 'create' | 'library' | 'results' | 'inspector' | 'brandkit' | 'calendar' | 'autopilot';
 
 export interface ClipRecord {
@@ -24,6 +26,8 @@ export interface ClipRecord {
   video_path: string | null;
   thumbnail_path: string | null;
   error_message: string | null;
+  /** What the last render did, e.g. whether burned-in captions were found and blurred. */
+  render_note?: string | null;
   scheduled_at: string | null;
   youtube_video_id: string | null;
   publish_status: string | null;
@@ -43,6 +47,7 @@ export interface JobRecord {
   clip_length: ClipLengthPreset;
   caption_template: CaptionTemplateId;
   language: string;
+  subtitle_mode?: SubtitleMode;
   status: string;
   stage: string;
   progress_pct: number;
@@ -76,6 +81,8 @@ export interface AutomationSettings {
   default_publish_hour: number;
   /** null until the user saves a Brand Kit; then applied to every render. */
   brand_kit?: BrandKitConfig | null;
+  /** IANA time zone used for the daily posting limit and Autopilot slots. */
+  timezone?: string;
 }
 
 export interface YouTubeStatus {

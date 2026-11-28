@@ -9,7 +9,7 @@ import {
   Sparkles,
   UploadCloud,
 } from 'lucide-react';
-import type { CaptionTemplateId, ClipLengthPreset, JobRecord } from '../types';
+import type { CaptionTemplateId, ClipLengthPreset, JobRecord, SubtitleMode } from '../types';
 
 interface CreateViewProps {
   recentJobs: JobRecord[];
@@ -19,6 +19,7 @@ interface CreateViewProps {
     clipLength: ClipLengthPreset;
     captionTemplate: CaptionTemplateId;
     language: string;
+    subtitleMode: SubtitleMode;
     rightsConfirmed: boolean;
   }) => Promise<void>;
   onSubmitPathOrUrl: (params: {
@@ -29,6 +30,7 @@ interface CreateViewProps {
     clipLength: ClipLengthPreset;
     captionTemplate: CaptionTemplateId;
     language: string;
+    subtitleMode: SubtitleMode;
   }) => Promise<void>;
   onOpenJob: (jobId: string) => void;
 }
@@ -67,6 +69,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [clipLength, setClipLength] = useState<ClipLengthPreset>('30-60s');
   const [captionTemplate, setCaptionTemplate] = useState<CaptionTemplateId>('hormozi');
   const [language, setLanguage] = useState('en');
+  const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('generate');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -101,6 +104,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
           clipLength,
           captionTemplate,
           language,
+          subtitleMode,
           rightsConfirmed,
         });
       } else if (sourceMode === 'local_path') {
@@ -113,6 +117,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
           clipLength,
           captionTemplate,
           language,
+          subtitleMode,
         });
       } else {
         if (!ownedUrl.trim()) throw new Error('Enter an owned video URL.');
@@ -124,6 +129,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
           clipLength,
           captionTemplate,
           language,
+          subtitleMode,
         });
       }
     } catch (err) {
@@ -339,6 +345,24 @@ export const CreateView: React.FC<CreateViewProps> = ({
               <option value="de">German (de)</option>
               <option value="hi">Hindi (hi)</option>
             </select>
+          </div>
+
+          <div className="rounded-2xl bg-surface-container-low border border-outline-variant/25 p-4 space-y-2">
+            <span className="text-xs font-semibold text-on-surface-variant block">Captions already in the video?</span>
+            <select
+              value={subtitleMode}
+              onChange={(e) => setSubtitleMode(e.target.value as SubtitleMode)}
+              className="w-full rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
+            >
+              <option value="generate">No: add new captions</option>
+              <option value="replace">Yes: hide them and add new captions</option>
+              <option value="original">Yes: keep them, add no new captions</option>
+            </select>
+            {subtitleMode === 'replace' && (
+              <p className="text-[11px] text-outline">
+                ShortsFlow finds the burned-in caption strip in each clip and blurs it before adding new captions.
+              </p>
+            )}
           </div>
         </div>
 

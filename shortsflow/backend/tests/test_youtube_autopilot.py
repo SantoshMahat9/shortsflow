@@ -91,3 +91,38 @@ def test_autopilot_watch_folder_and_review_first_toggle(tmp_path):
         assert c.approved is True
         assert c.publish_status == "SCHEDULED"
         assert c.scheduled_at is not None
+
+
+def test_daily_limit_and_slots_use_creator_time_zone(tmp_path):
+    from app.services.youtube import count_posts_on_date
+
+    Session, settings = _session(tmp_path)
+    tz = "Asia/Kathmandu"  # UTC+5:45
+    with Session() as db:
+        db.add_all([
+            Job(id="jz", title="V", source_type="upload"),
+            # 20:00 UTC on Dec 1 is 01:45 on Dec 2 in Kathmandu.
+            Clip(id="z1", job_id="jz", start_sec=0, end_sec=30, title="Z", status="APPROVED",
+                 publish_status="SCHEDULED", scheduled_at=datetime(2026, 12, 1, 20, 0, tzinfo=timezone.utc)),
+        ])
+        db.commit()
+        from datetime import date
+
+        assert count_posts_on_date(db, date(2026, 12, 1), tz_name="UTC") == 1
+        assert count_posts_on_date(db, date(2026, 12, 1), tz_name=tz) == 0
+        assert count_posts_on_date(db, date(2026, 12, 2), tz_name=tz) == 1
+
+        # Dec 2 (local) is full at limit 1, so the next 15:00 local slot is Dec 3 15:00 = 09:15 UTC.
+        slot = find_next_available_slot(
+            db, daily_limit=1, preferred_hour=15, tz_name=tz,
+            start_from=datetime(2026, 12, 1, 20, 30, tzinfo=timezone.utc),
+        )
+        assert slot == datetime(2026, 12, 3, 9, 15, tzinfo=timezone.utc)
+
+
+def test_settings_reject_unknown_time_zone():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AutomationSettingsUpdate(timezone="Mars/Olympus")
+    assert AutomationSettingsUpdate(timezone="Asia/Kathmandu").timezone == "Asia/Kathmandu"

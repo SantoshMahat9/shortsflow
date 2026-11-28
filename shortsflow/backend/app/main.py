@@ -25,6 +25,7 @@ from app.pipeline.captions import CAPTION_PRESETS, build_ass_subtitles
 from app.pipeline.orchestrator import (
     build_reframe_filter,
     load_brand_kit,
+    plan_caption_mask,
     rerender_clip_with_template,
     run_job_pipeline,
 )
@@ -48,9 +49,10 @@ from app.schemas import (
     SilenceInterval,
     StudioExportRequest,
     StudioExportResponse,
+    SubtitleMode,
 )
 from app.services.autopilot import scan_watch_folder
-from app.services.search import search_transcript_moments
+from app.services.search import search_transcript_moments, warm_up_embedder
 from app.services.silence import detect_silence_intervals
 from app.services.youtube import (
     build_oauth_flow,
@@ -58,6 +60,7 @@ from app.services.youtube import (
     get_or_create_settings,
     get_youtube_connection_status,
     publish_due_clips,
+    resolve_zone,
     upload_short_to_youtube,
 )
 from app.workers.tasks import run_job_task
@@ -110,12 +113,42 @@ def _autopilot_loop(stop_event: threading.Event) -> None:
             db.close()
 
 
+def recover_interrupted_jobs() -> int:
+    """
+    In local mode jobs run in threads inside this process, so any job still "in progress" at startup was
+    killed by a restart and would otherwise spin forever. Mark it FAILED at its stage so Retry resumes it.
+    """
+    db = SessionLocal()
+    try:
+        stuck = list(db.scalars(select(Job).where(Job.status.not_in(("COMPLETED", "FAILED")))))
+        for job in stuck:
+            stage = job.status if job.status in ("INGEST", "TRANSCRIBE", "MOMENTS", "RENDER") else "INGEST"
+            job.failed_stage = stage
+            job.error_message = "Interrupted by a server restart. Click Retry to resume."
+            job.message = f"Interrupted at {stage}"
+            job.status = "FAILED"
+            for clip in job.clips:
+                if clip.status in ("PENDING", "RENDERING"):
+                    clip.status = "FAILED"
+                    clip.error_message = "Render interrupted by a server restart."
+        db.commit()
+        return len(stuck)
+    finally:
+        db.close()
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
     cfg = get_settings()
+    if cfg.LOCAL_BACKGROUND_DISPATCH:
+        recovered = recover_interrupted_jobs()
+        if recovered:
+            logger.warning("Marked %d interrupted job(s) as failed; use Retry to resume them.", recovered)
     cfg.storage_root.mkdir(parents=True, exist_ok=True)
     Path(cfg.WATCH_DIR).mkdir(parents=True, exist_ok=True)
+    if cfg.SEARCH_EMBEDDINGS == "auto":
+        warm_up_embedder()
     stop_event = threading.Event()
     if cfg.LOCAL_BACKGROUND_DISPATCH:
         threading.Thread(target=_autopilot_loop, args=(stop_event,), daemon=True).start()
@@ -168,6 +201,7 @@ def create_job_from_upload(
     clip_length: str = Form("30-60s"),
     caption_template: str = Form("hormozi"),
     language: str = Form("en"),
+    subtitle_mode: SubtitleMode = Form("generate"),
     rights_confirmed: bool = Form(True),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -187,6 +221,7 @@ def create_job_from_upload(
         clip_length=clip_length,
         caption_template=caption_template,
         language=language,
+        subtitle_mode=subtitle_mode,
         status="PENDING",
         stage="queued",
         progress_pct=0,
@@ -239,6 +274,7 @@ def create_job_from_path_or_url(
         clip_length=payload.clip_length,
         caption_template=payload.caption_template,
         language=payload.language,
+        subtitle_mode=payload.subtitle_mode,
         status="PENDING",
         stage="queued",
         progress_pct=0,
@@ -416,9 +452,11 @@ def export_studio_clip(
     reframe = payload.reframe_mode
     if reframe == "split" and payload.aspect_ratio != "9:16":
         reframe = "fit"
+    mask_band, _ = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, payload.subtitle_mode)
     crop_filter = build_reframe_filter(
         src_video, job, clip.start_sec, clip.end_sec,
         reframe_mode=reframe, manual_center_x=payload.manual_center_x, out_w=out_w, out_h=out_h,
+        mask_band=mask_band,
     )
 
     if payload.words is not None:
@@ -656,7 +694,10 @@ def clip_custom_moment(
     db.refresh(new_clip)
 
     try:
-        rerender_clip_with_template(db=db, settings=settings, clip=new_clip, job=job, include_hook_banner=True)
+        rerender_clip_with_template(
+            db=db, settings=settings, clip=new_clip, job=job, include_hook_banner=True,
+            subtitle_mode=job.subtitle_mode or "generate",
+        )
     except Exception as exc:
         logger.exception("Failed to render custom moment clip")
         new_clip.status = "FAILED"
@@ -698,11 +739,13 @@ def schedule_or_publish_clip(
     if target_dt.tzinfo is None:
         target_dt = target_dt.replace(tzinfo=timezone.utc)
 
-    existing_count = count_posts_on_date(db, target_dt.astimezone(timezone.utc).date(), exclude_clip_id=clip.id)
+    # The limit is per calendar day in the creator's time zone, not per UTC day.
+    local_day = target_dt.astimezone(resolve_zone(cfg.timezone)).date()
+    existing_count = count_posts_on_date(db, local_day, exclude_clip_id=clip.id, tz_name=cfg.timezone)
     if existing_count >= cfg.daily_post_limit:
         raise HTTPException(
             status_code=400,
-            detail=f"Daily posting limit ({cfg.daily_post_limit}/day) reached for {target_dt.date().isoformat()}.",
+            detail=f"Daily posting limit ({cfg.daily_post_limit}/day) reached for {local_day.isoformat()}.",
         )
 
     yt_status = get_youtube_connection_status(db, settings)

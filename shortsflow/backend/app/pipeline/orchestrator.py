@@ -13,8 +13,8 @@ from app.pipeline.audio import (
     extract_audio_16k_mono,
     probe_video,
 )
-from app.pipeline.captions import build_ass_subtitles
-from app.pipeline.crop import build_ffmpeg_crop_filter, detect_smoothed_crop_path
+from app.pipeline.captions import build_ass_subtitles, detect_burned_caption_band
+from app.pipeline.crop import build_caption_mask_filter, build_ffmpeg_crop_filter, detect_smoothed_crop_path
 from app.pipeline.moments import find_moments_parallel
 from app.pipeline.render import render_clips_parallel, render_single_clip
 from app.pipeline.transcribe import transcribe_with_cache
@@ -72,9 +72,10 @@ def build_reframe_filter(
     manual_center_x: float = 0.5,
     out_w: int = 1080,
     out_h: int = 1920,
+    mask_band: tuple[float, float] | None = None,
 ) -> str:
     """
-    FFmpeg video filter for a reframing layout:
+    FFmpeg video filter for a reframing layout (optionally blurring a burned-in caption band first):
     - single / auto-follow / gaming / sports: face- and scene-aware tracking crop
     - manual: fixed crop centred at manual_center_x (0..1)
     - split: two-speaker stacked layout; fit: whole frame over a blurred fill (no face detection needed)
@@ -82,17 +83,32 @@ def build_reframe_filter(
     src_w = job.width or 1920
     src_h = job.height or 1080
     if reframe_mode in ("split", "fit"):
-        return build_ffmpeg_crop_filter(src_w, src_h, [], out_w=out_w, out_h=out_h, reframe_mode=reframe_mode)
-    if reframe_mode == "manual":
-        centers = [(0.0, max(0.0, min(1.0, float(manual_center_x))))]
+        crop = build_ffmpeg_crop_filter(src_w, src_h, [], out_w=out_w, out_h=out_h, reframe_mode=reframe_mode)
     else:
-        centers = detect_smoothed_crop_path(
-            video_path=src_video,
-            start_sec=start_sec,
-            end_sec=end_sec,
-            sample_interval_sec=1.0,
-        )
-    return build_ffmpeg_crop_filter(src_w, src_h, centers, out_w=out_w, out_h=out_h)
+        if reframe_mode == "manual":
+            centers = [(0.0, max(0.0, min(1.0, float(manual_center_x))))]
+        else:
+            centers = detect_smoothed_crop_path(
+                video_path=src_video,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                sample_interval_sec=1.0,
+            )
+        crop = build_ffmpeg_crop_filter(src_w, src_h, centers, out_w=out_w, out_h=out_h)
+    if mask_band is None:
+        return crop
+    return f"{build_caption_mask_filter(src_h, mask_band)}[cm_out];[cm_out]{crop}"
+
+
+def plan_caption_mask(src_video: Path, start_sec: float, end_sec: float, subtitle_mode: str) -> tuple[tuple[float, float] | None, str | None]:
+    """For 'replace' mode, find the burned-in caption band to blur. Returns (band, note for the user)."""
+    if subtitle_mode != "replace":
+        return None, None
+    band = detect_burned_caption_band(src_video, start_sec, max(1.0, end_sec - start_sec))
+    if band is None:
+        return None, "No burned-in captions were found in this clip, so only new captions were added."
+    where = "top" if band[1] <= 0.5 else "bottom"
+    return band, f"Blurred the original captions ({where} {round((band[1] - band[0]) * 100)}% of the frame)."
 
 
 def rerender_clip_with_template(
@@ -111,8 +127,10 @@ def rerender_clip_with_template(
     src_video = settings.resolve_path(job.video_path)
     if not src_video.exists():
         raise FileNotFoundError(f"Source video missing on disk: {src_video}")
+    mask_band, note = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, subtitle_mode)
     crop_filter = build_reframe_filter(
-        src_video, job, clip.start_sec, clip.end_sec, reframe_mode=reframe_mode, manual_center_x=manual_center_x
+        src_video, job, clip.start_sec, clip.end_sec,
+        reframe_mode=reframe_mode, manual_center_x=manual_center_x, mask_band=mask_band,
     )
     ass_text = build_ass_subtitles(
         words=list(clip.words or []),
@@ -142,6 +160,7 @@ def rerender_clip_with_template(
     clip.thumbnail_path = rel_jpg if out_jpg else None
     clip.status = "READY"
     clip.error_message = None
+    clip.render_note = note
     db.commit()
     db.refresh(clip)
     return clip
@@ -268,19 +287,19 @@ def run_job_pipeline(
         if not clips:
             return
 
-        src_w = job.width or 1920
-        src_h = job.height or 1080
         brand = load_brand_kit(db)
         render_tasks: list[dict] = []
+        subtitle_mode = job.subtitle_mode or "generate"
         for clip in clips:
-            centers = detect_smoothed_crop_path(abs_video, clip.start_sec, clip.end_sec)
-            crop_filter = build_ffmpeg_crop_filter(src_w, src_h, centers)
+            mask_band, clip.render_note = plan_caption_mask(abs_video, clip.start_sec, clip.end_sec, subtitle_mode)
+            crop_filter = build_reframe_filter(abs_video, job, clip.start_sec, clip.end_sec, mask_band=mask_band)
             ass_text = build_ass_subtitles(
                 words=list(clip.words or []),
                 clip_start_sec=clip.start_sec,
                 clip_end_sec=clip.end_sec,
                 hook_title=clip.hook_title,
                 template=clip.caption_template,
+                subtitle_mode=subtitle_mode,
                 brand=brand,
             )
             rel_mp4 = f"clips/{job.id}/{clip.id}.mp4"
@@ -297,6 +316,7 @@ def run_job_pipeline(
                 "output_mp4": settings.storage_root / rel_mp4,
                 "thumb_jpg": settings.storage_root / rel_jpg,
                 "work_dir": settings.storage_root / "work" / job.id,
+                "subtitle_mode": subtitle_mode,
             })
 
         task_lookup = {t["clip_id"]: t for t in render_tasks}
