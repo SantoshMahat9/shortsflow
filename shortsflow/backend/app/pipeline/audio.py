@@ -1,11 +1,15 @@
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 
 @lru_cache
@@ -133,13 +137,25 @@ def extract_audio_16k_mono(video_path: Path, wav_path: Path) -> Path:
     return wav_path
 
 
-def download_owned_url(url: str, output_path: Path) -> Path:
-    """Download an owned/licensed video URL via yt-dlp."""
+_YTDLP_PROGRESS_RE = re.compile(r"\[download\]\s+([\d.]+)%\s+of\s+~?\s*([\d.]+\s*[KMGT]?i?B)")
+
+
+def download_owned_url(
+    url: str,
+    output_path: Path,
+    on_progress: Callable[[float, str], None] | None = None,
+) -> Path:
+    """
+    Download an owned/licensed video URL via yt-dlp.
+    on_progress(percent, total_size_text) is called as the download advances (at most ~once a second),
+    so the UI can show real progress instead of a frozen stage.
+    """
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         *resolve_ytdlp_cmd(),
         "--no-playlist",
+        "--newline",  # one progress line per update instead of carriage-return redraws
         "-f",
         "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
         "--merge-output-format",
@@ -150,7 +166,30 @@ def download_owned_url(url: str, output_path: Path) -> Path:
     if Path(ffmpeg_bin).exists():
         cmd.extend(["--ffmpeg-location", str(Path(ffmpeg_bin).parent)])
     cmd.append(url)
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    tail: deque[str] = deque(maxlen=40)
+    last_report = float("-inf")  # always report the first progress line
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace"
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        line = line.rstrip()
+        if not line:
+            continue
+        tail.append(line)
+        m = _YTDLP_PROGRESS_RE.search(line)
+        if m and on_progress is not None:
+            pct = float(m.group(1))
+            now = time.monotonic()
+            if now - last_report >= 1.0 or pct >= 100.0:
+                last_report = now
+                try:
+                    on_progress(pct, m.group(2).replace(" ", ""))
+                except Exception:  # progress reporting must never break the download
+                    pass
+    proc.wait()
     if proc.returncode != 0:
-        raise RuntimeError(f"yt-dlp download failed: {proc.stderr.strip() or proc.stdout.strip()}")
+        errors = [ln for ln in tail if "ERROR" in ln] or list(tail)[-5:]
+        raise RuntimeError("yt-dlp download failed: " + " | ".join(errors)[-600:])
     return output_path

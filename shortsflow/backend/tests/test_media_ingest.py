@@ -61,3 +61,50 @@ def test_groq_transcription_retries_rate_limit(tmp_path):
     assert calls["n"] == 2
     assert words == [{"word": "hello", "start": 0.0, "end": 0.4}]
     assert segments[0]["text"] == "hello"
+
+
+def _fake_ytdlp(tmp_path, lines: list[str], exit_code: int = 0) -> list[str]:
+    """A stand-in yt-dlp: prints the given lines, writes the -o file, exits with exit_code."""
+    import sys
+
+    script = tmp_path / "fake_ytdlp.py"
+    script.write_text(
+        "import sys\n"
+        f"for line in {lines!r}:\n    print(line, flush=True)\n"
+        "out = sys.argv[sys.argv.index('-o') + 1]\n"
+        f"if {exit_code} == 0:\n    open(out, 'wb').write(b'video')\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    return [sys.executable, str(script)]
+
+
+def test_download_reports_progress(tmp_path):
+    from itertools import count
+
+    from app.pipeline import audio
+
+    lines = [
+        "[youtube] abc: Downloading webpage",
+        "[download]   0.0% of  680.12MiB at  1.00MiB/s ETA 11:20",
+        "[download]  42.5% of  680.12MiB at  5.10MiB/s ETA 01:30",
+        "[download] 100.0% of  680.12MiB in 00:02:10",
+        "[download]  50.0% of ~  3.20MiB at  1.00MiB/s ETA 00:02",
+    ]
+    seen: list[tuple[float, str]] = []
+    ticks = count(0, 5)  # each progress line looks 5s apart, so none are throttled away
+    with patch.object(audio, "resolve_ytdlp_cmd", lambda: _fake_ytdlp(tmp_path, lines)), \
+         patch.object(audio.time, "monotonic", lambda: float(next(ticks))):
+        out = audio.download_owned_url("https://example.com/v", tmp_path / "v.mp4",
+                                       on_progress=lambda p, t: seen.append((p, t)))
+    assert out.read_bytes() == b"video"
+    assert seen == [(0.0, "680.12MiB"), (42.5, "680.12MiB"), (100.0, "680.12MiB"), (50.0, "3.20MiB")]
+
+
+def test_download_failure_surfaces_ytdlp_error(tmp_path):
+    from app.pipeline import audio
+
+    lines = ["[youtube] abc: Downloading webpage", "ERROR: [youtube] abc: Video unavailable"]
+    with patch.object(audio, "resolve_ytdlp_cmd", lambda: _fake_ytdlp(tmp_path, lines, exit_code=1)), \
+         pytest.raises(RuntimeError, match="Video unavailable"):
+        audio.download_owned_url("https://example.com/v", tmp_path / "v.mp4")

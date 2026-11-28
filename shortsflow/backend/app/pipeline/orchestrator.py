@@ -188,7 +188,12 @@ def run_job_pipeline(
             rel_video = f"jobs/{job.id}/source.mp4"
             abs_video = settings.storage_root / rel_video
             if not abs_video.exists():
-                download_owned_url(job.source_input, abs_video)
+                def _on_download(pct: float, total: str) -> None:
+                    # Download is most of INGEST for URL jobs: map it onto 2-14% with a live message.
+                    _emit(db, job, "INGEST", "ingest", 2 + int(pct * 0.12),
+                          f"Downloading video... {pct:.0f}% of {total}", publisher)
+
+                download_owned_url(job.source_input, abs_video, on_progress=_on_download)
             job.video_path = rel_video
         elif job.source_type == "local_path":
             src = Path(job.source_input)
@@ -199,6 +204,7 @@ def run_job_pipeline(
             raise ValueError("Missing source video path.")
 
         abs_video = settings.resolve_path(job.video_path)
+        _emit(db, job, "INGEST", "ingest", 15, "Extracting 16kHz mono audio & hashing source...", publisher)
         info = probe_video(abs_video)
         if not info.has_audio:
             raise ValueError("This video has no audio track, so there is nothing to transcribe or caption.")
@@ -353,7 +359,7 @@ def run_job_pipeline(
         render_clips_parallel(render_tasks, on_clip_finished=_on_clip_done)
 
     stage_map: dict[str, tuple[str, int, str, Callable[[], None]]] = {
-        "INGEST": ("ingest", 15, "Extracting 16kHz mono audio & hashing source...", lambda: overrides["INGEST"](db, settings, job) if "INGEST" in overrides else _run_ingest()),
+        "INGEST": ("ingest", 2, "Preparing source video...", lambda: overrides["INGEST"](db, settings, job) if "INGEST" in overrides else _run_ingest()),
         "TRANSCRIBE": ("transcribe", 35, "Transcribing audio (Groq Whisper / local cache)...", lambda: overrides["TRANSCRIBE"](db, settings, job) if "TRANSCRIBE" in overrides else _run_transcribe()),
         "MOMENTS": ("moments", 55, "Picking viral moments with Claude in parallel...", lambda: overrides["MOMENTS"](db, settings, job) if "MOMENTS" in overrides else _run_moments()),
         "RENDER": ("render", 65, "Detecting faces (320px/2s) & rendering clips in parallel...", lambda: overrides["RENDER"](db, settings, job) if "RENDER" in overrides else _run_render()),
