@@ -5,6 +5,7 @@ import {
   MessageSquare,
   Scissors,
   Sparkles,
+  Trash2,
   Video,
   Volume2,
   X,
@@ -12,34 +13,43 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { STUDIO_IMAGES } from '../../data/mockStudioData';
 import { ClipData } from '../../types/studio';
 import { formatShortRulerTime, formatTimecode, playSfxPreview } from '../../utils/audioSynth';
+import { editedDuration, isWordKept, KeepRange } from '../../utils/timeline';
 
 interface TimelineEditorProps {
   clip: ClipData;
+  keeps: KeepRange[];
   playhead: number;
   volume: number;
   onSeek: (time: number) => void;
   onSplitAtPlayhead: () => void;
+  onDeleteSection: () => void;
   onSilenceDetect: () => void;
+  onAddSfx: () => void;
+  onAddBroll: () => void;
+  onRestoreCut: (id: string) => void;
   onChangeTrim: (trimStart: number, trimEnd: number) => void;
   onRemoveBroll: (id: string) => void;
   onRemoveSfx: (id: string) => void;
 }
 
-const WAVEFORM_BARS = [
-  16, 28, 48, 72, 40, 20, 36, 84, 62, 26, 44, 92, 68, 30, 52, 76, 42, 22, 64, 88,
-  54, 34, 70, 46, 24, 58, 82, 48, 32, 66, 90, 50, 26, 42, 74, 56, 30, 62, 44, 22,
-];
+/** Canvas padding (12px) + track label (180px); the right edge only has the padding. */
+const TRACK_LEFT = 192;
+const TRACK_SIDES = 204;
 
 export const TimelineEditor: React.FC<TimelineEditorProps> = ({
   clip,
+  keeps,
   playhead,
   volume,
   onSeek,
   onSplitAtPlayhead,
+  onDeleteSection,
   onSilenceDetect,
+  onAddSfx,
+  onAddBroll,
+  onRestoreCut,
   onChangeTrim,
   onRemoveBroll,
   onRemoveSfx,
@@ -52,9 +62,8 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
   const timeFromClientX = (clientX: number) => {
     if (!trackContainerRef.current) return playhead;
     const rect = trackContainerRef.current.getBoundingClientRect();
-    const labelOffset = 180;
-    const usableWidth = Math.max(80, rect.width - labelOffset);
-    const relX = Math.min(usableWidth, Math.max(0, clientX - rect.left - labelOffset));
+    const usableWidth = Math.max(80, rect.width - TRACK_SIDES);
+    const relX = Math.min(usableWidth, Math.max(0, clientX - rect.left - TRACK_LEFT));
     return (relX / usableWidth) * clip.duration;
   };
 
@@ -68,9 +77,9 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
     if (draggingTrimRef.current) {
       const t = timeFromClientX(e.clientX);
       if (draggingTrimRef.current === 'start') {
-        onChangeTrim(Math.min(t, clip.trimEnd - 2), clip.trimEnd);
+        onChangeTrim(Math.min(t, clip.trimEnd - 1), clip.trimEnd);
       } else {
-        onChangeTrim(clip.trimStart, Math.max(t, clip.trimStart + 2));
+        onChangeTrim(clip.trimStart, Math.max(t, clip.trimStart + 1));
       }
       return;
     }
@@ -117,14 +126,41 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
             className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#e5e1e4] font-mono text-[11px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <AudioWaveform className="w-3.5 h-3.5 text-[#4edea3]" />
-            <span>Silence Detect (-0.8s)</span>
+            <span>Remove silences</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onDeleteSection}
+            title="Cut the part between the split points around the playhead"
+            className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#e5e1e4] font-mono text-[11px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-[#ffb4ab]" />
+            <span>Delete section</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onAddSfx}
+            className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#e5e1e4] font-mono text-[11px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Volume2 className="w-3.5 h-3.5 text-[#bea8ff]" />
+            <span>Add SFX</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onAddBroll}
+            className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#e5e1e4] font-mono text-[11px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
+          >
+            <Layers className="w-3.5 h-3.5 text-amber-400" />
+            <span>Add B-roll</span>
           </button>
 
           <div className="hidden sm:block h-4 w-px bg-[#353437]" />
 
           <span className="font-mono text-[11px] text-[#958da1] tabular-nums">
-            Selected: {formatTimecode(clip.trimStart)} – {formatTimecode(clip.trimEnd)} (
-            {(clip.trimEnd - clip.trimStart).toFixed(1)}s)
+            {clip.duration.toFixed(1)}s clip, {editedDuration(keeps).toFixed(1)}s after edits
           </span>
         </div>
 
@@ -174,14 +210,10 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
           className="relative w-full bg-[#0e0e10] rounded-xl p-3 flex flex-col gap-2 select-none cursor-pointer"
         >
           {/* Timecode Ruler */}
-          <div className="relative h-5 flex items-end justify-between font-mono text-[9px] text-[#958da1] pl-[180px] pr-1 border-b border-[#353437]/60 pb-1 tabular-nums">
+          <div className="relative h-5 flex items-end justify-between font-mono text-[9px] text-[#958da1] pl-[180px] border-b border-[#353437]/60 pb-1 tabular-nums">
             {rulerTicks.map((tick, idx) => (
-              <span
-                key={idx}
-                className={idx === 2 ? 'text-[#d2bbff] font-bold' : undefined}
-              >
+              <span key={idx}>
                 {formatShortRulerTime(tick)}
-                {idx === 2 ? ' (HOOK)' : ''}
               </span>
             ))}
           </div>
@@ -190,7 +222,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
           <div
             className="absolute top-2 bottom-2 w-0.5 bg-[#e8ddff] z-30 pointer-events-none shadow-[0_0_10px_rgba(206,189,255,0.85)]"
             style={{
-              left: `calc(180px + (100% - 192px) * ${Math.min(
+              left: `calc(${TRACK_LEFT}px + (100% - ${TRACK_SIDES}px) * ${Math.min(
                 1,
                 Math.max(0, playhead / clip.duration)
               )})`,
@@ -209,7 +241,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
               <span className="truncate">V1 · Master Video</span>
             </div>
 
-            <div className="relative flex-1 h-full flex items-center px-1">
+            <div className="relative flex-1 h-full flex items-center">
               {/* Filmstrip */}
               <div
                 className="relative h-9 rounded bg-[#2a2a2c] overflow-hidden flex items-center gap-0.5 px-1"
@@ -218,28 +250,16 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                   width: `${Math.max(8, trimEndPct - trimStartPct)}%`,
                 }}
               >
-                {[
-                  clip.speakerImage,
-                  STUDIO_IMAGES.coHostSpeaker,
-                  clip.speakerImage,
-                  STUDIO_IMAGES.brollServer,
-                  clip.speakerImage,
-                  STUDIO_IMAGES.brollGpu,
-                  clip.speakerImage,
-                  STUDIO_IMAGES.coHostSpeaker,
-                ].map((thumb, idx) => (
-                  <div
-                    key={idx}
-                    className="h-7 flex-1 min-w-[32px] rounded-sm overflow-hidden opacity-85"
-                  >
+                {clip.thumbnailUrl &&
+                  Array.from({ length: 8 }, (_, idx) => (
                     <img
-                      src={thumb}
-                      alt={`Timeline frame ${idx + 1}`}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover"
+                      key={idx}
+                      src={clip.thumbnailUrl}
+                      alt=""
+                      draggable={false}
+                      className="h-7 flex-1 min-w-0 rounded-sm object-cover opacity-60"
                     />
-                  </div>
-                ))}
+                  ))}
 
                 {/* Start Trim Handle */}
                 <div
@@ -266,6 +286,19 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                 </div>
               </div>
 
+              {/* Removed sections: click one to bring it back */}
+              {clip.cuts.map((cut) => (
+                <button
+                  key={cut.id}
+                  type="button"
+                  onClick={() => onRestoreCut(cut.id)}
+                  title={`${cut.reason} cut, ${(cut.end - cut.start).toFixed(2)}s. Click to restore.`}
+                  aria-label={`Restore ${cut.reason} cut at ${formatTimecode(cut.start)}`}
+                  style={{ left: pct(cut.start), width: `max(4px, ${((cut.end - cut.start) / clip.duration) * 100}%)` }}
+                  className="absolute top-0 bottom-0 bg-[#93000a]/80 hover:bg-[#93000a]/50 z-10"
+                />
+              ))}
+
               {/* Split Points */}
               {clip.splitPoints.map((sp, idx) => (
                 <div
@@ -285,42 +318,21 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
               <span className="truncate">A1 · Subtitles / Speech</span>
             </div>
 
-            <div className="relative flex-1 h-full flex items-center px-1">
-              {clip.speechChunks.map((chunk) => {
-                const leftPct = (chunk.start / clip.duration) * 100;
-                const widthPct = ((chunk.end - chunk.start) / clip.duration) * 100;
+            <div className="relative flex-1 h-full flex items-center">
+              {clip.segments.map((seg) => {
+                const text = seg.words.filter((w) => isWordKept(w, keeps)).map((w) => w.text).join(' ');
+                if (!text) return null;
                 return (
-                  <React.Fragment key={chunk.id}>
-                    {chunk.gapBefore && (
-                      <div
-                        style={{ left: `${Math.max(0, leftPct - 2.2)}%` }}
-                        className="absolute h-5 px-1 bg-[#93000a]/50 text-[#ffdad6] rounded font-mono text-[8px] flex items-center justify-center whitespace-nowrap tabular-nums"
-                      >
-                        -{chunk.gapBefore.toFixed(1)}s
-                      </div>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSeek(chunk.start + 0.05);
-                      }}
-                      style={{ left: `${leftPct}%`, width: `${Math.max(8, widthPct - 0.6)}%` }}
-                      className={`absolute h-6 rounded px-2 flex items-center justify-between font-mono text-[9px] text-left transition-colors ${
-                        chunk.isClimax
-                          ? 'bg-[#7c3aed]/75 text-[#ede0ff] shadow-[0_0_8px_rgba(124,58,237,0.3)]'
-                          : 'bg-[#2a2a2c] hover:bg-[#353437] text-[#e5e1e4]'
-                      }`}
-                    >
-                      <span className="truncate font-medium">{chunk.text}</span>
-                      {chunk.tag && (
-                        <span className="text-[#4edea3] ml-1 shrink-0">{chunk.tag}</span>
-                      )}
-                      {chunk.isClimax && (
-                        <Zap className="w-2.5 h-2.5 text-[#4edea3] ml-1 shrink-0" />
-                      )}
-                    </button>
-                  </React.Fragment>
+                  <button
+                    key={seg.id}
+                    type="button"
+                    title={text}
+                    onClick={() => onSeek(seg.start + 0.02)}
+                    style={{ left: pct(seg.start), width: `${((seg.end - seg.start) / clip.duration) * 100}%` }}
+                    className="absolute h-6 rounded px-1 font-mono text-[9px] text-left truncate transition-colors bg-[#2a2a2c] hover:bg-[#353437] text-[#e5e1e4] ring-1 ring-[#0e0e10]"
+                  >
+                    {text}
+                  </button>
                 );
               })}
             </div>
@@ -333,7 +345,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
               <span className="truncate">V2 · Injected B-Roll</span>
             </div>
 
-            <div className="relative flex-1 h-full flex items-center px-1">
+            <div className="relative flex-1 h-full flex items-center">
               {clip.brollItems.map((b) => {
                 const leftPct = (b.start / clip.duration) * 100;
                 const widthPct = (b.duration / clip.duration) * 100;
@@ -381,18 +393,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
               <span className="truncate">A2 · Sound FX &amp; Hits</span>
             </div>
 
-            <div className="relative flex-1 h-full flex items-center px-1">
-              {/* Background Audio Waveform Bars */}
-              <div className="w-full h-full flex items-center justify-between gap-0.5 opacity-45 px-1 pointer-events-none">
-                {WAVEFORM_BARS.map((h, i) => (
-                  <div
-                    key={i}
-                    style={{ height: `${h}%` }}
-                    className="w-1 bg-[#4edea3] rounded-full"
-                  />
-                ))}
-              </div>
-
+            <div className="relative flex-1 h-full flex items-center">
               {/* SFX Markers */}
               {clip.sfxMarkers.map((sfx) => (
                 <div

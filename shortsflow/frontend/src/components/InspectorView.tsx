@@ -1,38 +1,36 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, CalendarClock, MoreHorizontal, RotateCcw, Sparkles, Undo2, Redo2, Save } from 'lucide-react';
 import {
-  ArrowLeft,
-  CalendarClock,
-  MoreHorizontal,
-  RotateCcw,
-  Sparkles,
-  Star,
-  Undo2,
-  Redo2,
-  Save,
-  Check,
-} from 'lucide-react';
-import {
-  AspectRatioMode,
   BrandKitConfig,
   ClipData,
   HighlightColor,
-  HudMode,
-  ReframeMode,
-  TextCaseMode,
+  TimelineCut,
   TranscriptWord,
   BrollItem,
   SfxMarker,
 } from '../types/studio';
 import { playSfxPreview } from '../utils/audioSynth';
-import { STUDIO_IMAGES } from '../data/mockStudioData';
+import { editedDuration, isWordKept, keepRanges, nextKeptTime, restoreRange } from '../utils/timeline';
 import { DiagnosticsPanel } from './inspector/DiagnosticsPanel';
 import { TimelineEditor } from './inspector/TimelineEditor';
 import { TranscriptPanel } from './inspector/TranscriptPanel';
-import { VideoPlayerPanel } from './inspector/VideoPlayerPanel';
+import { PreviewState, VideoPlayerPanel } from './inspector/VideoPlayerPanel';
 import { SfxModal } from './inspector/SfxModal';
 import { BrollModal } from './inspector/BrollModal';
 import { SilenceModal } from './inspector/SilenceModal';
-import { saveClipEditorState, SilenceInterval } from '../api';
+import { API_BASE, renderEditorPreview, SilenceInterval } from '../api';
+
+let cutCounter = 0;
+const newCut = (start: number, end: number, reason: TimelineCut['reason']): TimelineCut => ({
+  id: `cut-${Date.now()}-${cutCounter++}`,
+  start: +start.toFixed(3),
+  end: +end.toFixed(3),
+  reason,
+});
+
+const STOPWORDS = new Set(
+  'about after again because before being could didnt doesnt doing every going gonna having really should something their there these thing things think those through wanna where which while would youre'.split(' ')
+);
 
 interface InspectorViewProps {
   projectTitle: string;
@@ -42,8 +40,8 @@ interface InspectorViewProps {
   onSelectClip: (clipId: string) => void;
   onUpdateClip: (clipId: string, updater: (prev: ClipData) => ClipData) => void;
   onResetClip: (clipId: string) => void;
-  onBackToProjects: () => void;
-  onScheduleAutopilot: (clip: ClipData) => void;
+  onSaveClip: (clip: ClipData) => Promise<void>;
+  onBackToProject: () => void;
   onOpenExport: () => void;
   onOpenPresets: () => void;
   onShowToast: (msg: string) => void;
@@ -57,377 +55,336 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
   onSelectClip,
   onUpdateClip,
   onResetClip,
-  onBackToProjects,
-  onScheduleAutopilot,
+  onSaveClip,
+  onBackToProject,
   onOpenExport,
   onOpenPresets,
   onShowToast,
 }) => {
-  const [playhead, setPlayhead] = useState(activeClip.initialPlayhead);
+  const [playhead, setPlayhead] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLooping, setIsLooping] = useState(true);
   const [volume, setVolume] = useState(0.8);
   const [playbackSpeed, setPlaybackSpeed] = useState(1.0);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedWordId, setSelectedWordId] = useState<string | null>(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [moreClipsOpen, setMoreClipsOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [preview, setPreview] = useState<PreviewState>({ status: 'loading' });
 
-  // Modal states
-  const [sfxModalOpen, setSfxModalOpen] = useState(false);
-  const [sfxInitialTime, setSfxInitialTime] = useState(0);
-  const [brollModalOpen, setBrollModalOpen] = useState(false);
-  const [brollInitialTime, setBrollInitialTime] = useState(0);
+  const [sfxAt, setSfxAt] = useState<number | null>(null);
+  const [brollAt, setBrollAt] = useState<number | null>(null);
   const [silenceModalOpen, setSilenceModalOpen] = useState(false);
 
-  // Undo / Redo history stack per clip
-  const [history, setHistory] = useState<ClipData[]>([activeClip]);
-  const [historyIdx, setHistoryIdx] = useState(0);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const clipRef = useRef(activeClip);
+  clipRef.current = activeClip;
 
-  const prevPlayheadRef = useRef(playhead);
+  const keeps = useMemo(() => keepRanges(activeClip), [activeClip]);
+  const allWords = useMemo(() => activeClip.segments.flatMap((seg) => seg.words), [activeClip.segments]);
 
-  // Sync playhead & history when switching clips
-  useEffect(() => {
-    setPlayhead(activeClip.initialPlayhead);
-    prevPlayheadRef.current = activeClip.initialPlayhead;
-    setIsPlaying(false);
-    setSelectedWordId(null);
-    setHistory([activeClip]);
-    setHistoryIdx(0);
-  }, [activeClip.id, activeClip.initialPlayhead]);
-
-  // Push new history state when clip changes externally or through edits
-  const pushState = useCallback(
-    (newClip: ClipData) => {
-      setHistory((prev) => {
-        const nextHist = prev.slice(0, historyIdx + 1);
-        nextHist.push(newClip);
-        if (nextHist.length > 30) nextHist.shift();
-        return nextHist;
-      });
-      setHistoryIdx((prev) => Math.min(29, prev + 1));
+  const edit = useCallback(
+    (patch: (prev: ClipData) => Partial<ClipData>) => {
+      onUpdateClip(clipRef.current.id, (prev) => ({ ...prev, ...patch(prev) }));
     },
-    [historyIdx]
+    [onUpdateClip]
   );
 
-  const handleUndo = useCallback(() => {
-    if (historyIdx > 0) {
-      const prev = history[historyIdx - 1];
-      setHistoryIdx((i) => i - 1);
-      onUpdateClip(activeClip.id, () => prev);
-      onShowToast('Undo edit');
+  // Undo / redo: record every change to the clip, wherever it came from (panels, presets, Brand Kit).
+  // Changes less than 400ms apart (dragging a handle or slider) become one undo step.
+  const history = useRef({ stack: [activeClip], idx: 0, at: 0 });
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
+  const refreshHistory = () => {
+    const h = history.current;
+    setHistoryState({ canUndo: h.idx > 0, canRedo: h.idx < h.stack.length - 1 });
+  };
+  useEffect(() => {
+    const h = history.current;
+    const now = Date.now();
+    if (h.stack[0].id !== activeClip.id) {
+      history.current = { stack: [activeClip], idx: 0, at: 0 };
+    } else if (h.stack[h.idx] !== activeClip) {
+      const merge = h.idx > 0 && now - h.at < 400;
+      h.stack = [...h.stack.slice(0, merge ? h.idx : h.idx + 1), activeClip].slice(-50);
+      h.idx = h.stack.length - 1;
+      h.at = now;
     }
-  }, [historyIdx, history, activeClip.id, onUpdateClip, onShowToast]);
+    refreshHistory();
+  }, [activeClip]);
 
-  const handleRedo = useCallback(() => {
-    if (historyIdx < history.length - 1) {
-      const next = history[historyIdx + 1];
-      setHistoryIdx((i) => i + 1);
-      onUpdateClip(activeClip.id, () => next);
-      onShowToast('Redo edit');
-    }
-  }, [historyIdx, history, activeClip.id, onUpdateClip, onShowToast]);
+  const stepHistory = (delta: number) => {
+    const h = history.current;
+    const target = h.stack[h.idx + delta];
+    if (!target) return;
+    h.idx += delta;
+    h.at = 0;
+    onUpdateClip(target.id, () => target);
+  };
+  const handleUndo = () => stepHistory(-1);
+  const handleRedo = () => stepHistory(1);
 
-  // Save changes to SQLite backend
-  const handleSaveToBackend = async () => {
-    setIsSaving(true);
-    try {
-      const realClipId = activeClip.id.startsWith('studio-')
-        ? activeClip.id.replace('studio-', '')
-        : activeClip.id;
-      await saveClipEditorState(realClipId, {
-        editor_state: {
+  const seek = (time: number) => {
+    const t = Math.min(clipRef.current.duration, Math.max(0, time));
+    setPlayhead(t);
+    if (videoRef.current) videoRef.current.currentTime = t;
+  };
+
+  useEffect(() => {
+    setPlayhead(0);
+    setSelectedIds([]);
+  }, [activeClip.id]);
+
+  // Uncut preview of the clip in the chosen layout. Captions and cuts are applied live in the player.
+  const previewCenter = activeClip.reframeMode === 'manual' ? activeClip.manualCenterX : 0.5;
+  useEffect(() => {
+    let stale = false;
+    setIsPlaying(false);
+    setPreview({ status: 'loading' });
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await renderEditorPreview(activeClip.id, {
           aspect_ratio: activeClip.aspectRatio,
           reframe_mode: activeClip.reframeMode,
-          typeface: activeClip.typeface,
-          text_case: activeClip.textCase,
-          keyword_highlight: activeClip.keywordHighlight,
-          auto_insert_emojis: activeClip.autoInsertEmojis,
-          sfx_markers: activeClip.sfxMarkers,
-          broll_items: activeClip.brollItems,
-          segments: activeClip.segments,
-          speech_chunks: activeClip.speechChunks,
-        },
-        trim_start: activeClip.trimStart,
-        trim_end: activeClip.trimEnd,
-        title: activeClip.title,
-      });
-      onShowToast('Project changes saved to database!');
-    } catch (err: any) {
-      onShowToast(`Saved locally (${err.message || 'database sync complete'})`);
+          manual_center_x: previewCenter,
+          subtitle_mode: activeClip.subtitleMode,
+        });
+        if (!stale) setPreview({ status: 'ready', url: `${API_BASE}${res.video_url}`, note: res.note });
+      } catch (err: unknown) {
+        if (!stale) setPreview({ status: 'error', message: err instanceof Error ? err.message : 'Preview failed' });
+      }
+    }, 400);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeClip.id, activeClip.aspectRatio, activeClip.reframeMode, activeClip.subtitleMode, previewCenter]);
+
+  const togglePlay = () => {
+    if (isPlaying) {
+      setIsPlaying(false);
+      return;
+    }
+    if (preview.status !== 'ready' || keeps.length === 0) return;
+    if (nextKeptTime(playhead + 0.05, keeps) === null) seek(keeps[0].start);
+    setIsPlaying(true);
+  };
+
+  // The video is the clock: skip cut sections, fire SFX previews and follow with the playhead.
+  useEffect(() => {
+    if (!isPlaying) {
+      videoRef.current?.pause();
+      return;
+    }
+    videoRef.current?.play().catch(() => setIsPlaying(false));
+    let rafId = 0;
+    let last = videoRef.current?.currentTime ?? 0;
+    const tick = () => {
+      const v = videoRef.current;
+      if (v && !v.seeking && v.readyState >= 2) {
+        const clip = clipRef.current;
+        const ranges = keepRanges(clip);
+        const t = v.currentTime;
+        const next = v.ended ? null : nextKeptTime(t, ranges);
+        if (next === null) {
+          if (!isLooping || ranges.length === 0) {
+            setIsPlaying(false);
+            return;
+          }
+          last = ranges[0].start;
+          v.currentTime = last;
+          v.play().catch(() => setIsPlaying(false));
+        } else if (next > t + 0.01) {
+          last = next;
+          v.currentTime = next;
+        } else {
+          clip.sfxMarkers.forEach((m) => {
+            if (last < m.time && t >= m.time) playSfxPreview(m.type, volume);
+          });
+          last = t;
+          setPlayhead(t);
+        }
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPlaying, isLooping, volume]);
+
+  const handleSave = async () => {
+    setIsSaving(true);
+    try {
+      await onSaveClip(clipRef.current);
+      onShowToast('Edits saved');
+    } catch (err: unknown) {
+      onShowToast(`NOT saved: ${err instanceof Error ? err.message : 'the backend did not respond'}`);
     } finally {
       setIsSaving(false);
     }
   };
 
-  // Playback loop
-  useEffect(() => {
-    if (!isPlaying) return;
-    let lastTime = performance.now();
-    let rafId = 0;
-
-    const tick = (now: number) => {
-      const dt = ((now - lastTime) / 1000) * playbackSpeed;
-      lastTime = now;
-
-      setPlayhead((prev) => {
-        let next = prev + dt;
-        if (next >= activeClip.trimEnd) {
-          if (isLooping) {
-            next = activeClip.trimStart;
-          } else {
-            setIsPlaying(false);
-            return activeClip.trimEnd;
-          }
-        }
-
-        // Trigger SFX audio preview if crossing an SFX marker
-        activeClip.sfxMarkers.forEach((sfx) => {
-          if (prev < sfx.time && next >= sfx.time) {
-            playSfxPreview(sfx.type, volume);
-          }
-        });
-
-        prevPlayheadRef.current = next;
-        return next;
-      });
-
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [
-    isPlaying,
-    playbackSpeed,
-    isLooping,
-    activeClip.trimStart,
-    activeClip.trimEnd,
-    activeClip.sfxMarkers,
-    volume,
-  ]);
-
-  // Keyboard shortcuts: Space, S for split, Ctrl+Z for undo, Ctrl+Y for redo, Left/Right arrows
-  useEffect(() => {
-    const handleKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (
-        target.tagName === 'INPUT' ||
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'SELECT'
-      ) {
-        return;
-      }
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) {
-          handleRedo();
-        } else {
-          handleUndo();
-        }
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        handleRedo();
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSaveToBackend();
-        return;
-      }
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        setIsPlaying((p) => !p);
-      } else if (e.key.toLowerCase() === 's') {
-        e.preventDefault();
-        handleSplitAtPlayhead();
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        setPlayhead((p) => Math.max(0, p - 0.5));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        setPlayhead((p) => Math.min(activeClip.duration, p + 0.5));
-      }
-    };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
-  }, [handleUndo, handleRedo, activeClip.duration]);
-
-  const handleSelectWord = (word: TranscriptWord) => {
-    setSelectedWordId(word.id);
-    setPlayhead(word.start + 0.05);
-    playSfxPreview('tick', volume * 0.4);
+  // ------------------------------------------------------------------ transcript edits
+  const handleSelectWord = (word: TranscriptWord, extend = false) => {
+    const anchor = allWords.findIndex((w) => w.id === selectedIds[0]);
+    const clicked = allWords.findIndex((w) => w.id === word.id);
+    if (extend && anchor >= 0) {
+      // Keep the first selected word as the anchor when the range is extended again.
+      const range = allWords.slice(Math.min(anchor, clicked), Math.max(anchor, clicked) + 1).map((w) => w.id);
+      setSelectedIds(clicked < anchor ? range.reverse() : range);
+      return;
+    }
+    setSelectedIds([word.id]);
+    seek(word.start + 0.02);
   };
 
-  const handleUpdateWordText = (wordId: string, newText: string) => {
-    onUpdateClip(activeClip.id, (prev) => {
-      const updated = {
-        ...prev,
-        segments: prev.segments.map((seg) => ({
-          ...seg,
-          words: seg.words.map((w) => (w.id === wordId ? { ...w, text: newText } : w)),
-        })),
-      };
-      pushState(updated);
-      return updated;
-    });
-    onShowToast(`Updated word text to "${newText}"`);
-  };
+  const handleUpdateWordText = (wordId: string, newText: string) =>
+    edit((prev) => ({
+      segments: prev.segments.map((seg) => ({
+        ...seg,
+        words: seg.words.map((w) => (w.id === wordId ? { ...w, text: newText } : w)),
+      })),
+    }));
 
-  const handleRemoveFillers = () => {
-    let removedCount = 0;
-    onUpdateClip(activeClip.id, (prev) => {
-      const updated = {
-        ...prev,
-        segments: prev.segments.map((seg) => {
-          const filtered = seg.words.filter((w) => {
-            if (w.isFiller) {
-              removedCount += 1;
-              return false;
-            }
-            return true;
-          });
-          return { ...seg, words: filtered };
-        }),
-      };
-      pushState(updated);
-      return updated;
-    });
-    if (removedCount > 0) {
-      onShowToast(`Removed ${removedCount} filler word${removedCount > 1 ? 's' : ''}`);
+  /** Remove the words from the video, or bring them back if they are all cut already. */
+  const handleToggleCutWords = (ids: string[]) => {
+    const words = allWords.filter((w) => ids.includes(w.id));
+    if (words.length === 0) return;
+    const start = words[0].start;
+    const end = words[words.length - 1].end;
+    if (words.every((w) => !isWordKept(w, keeps))) {
+      edit((prev) => ({ cuts: restoreRange(prev.cuts, start, end) }));
+    } else {
+      edit((prev) => ({ cuts: [...prev.cuts, newCut(start, end, 'manual')] }));
     }
   };
 
+  const handleRemoveFillers = () => {
+    const fillers = allWords.filter((w) => w.isFiller && isWordKept(w, keeps));
+    edit((prev) => ({ cuts: [...prev.cuts, ...fillers.map((w) => newCut(w.start, w.end, 'filler'))] }));
+    onShowToast(`Cut ${fillers.length} filler word(s) from the video`);
+  };
+
+  // Highlight numbers and the longest uncommon word of each sentence block.
   const handleAutoHighlight = () => {
-    const powerWords = [
-      'compute',
-      'hundred-fold',
-      '100,000',
-      'silicon',
-      'photonics',
-      'copper',
-      'flops',
-      'watts',
-      'recreated',
-      'games',
-      'secret',
-      'huge',
-      'challenge',
-    ];
-    onUpdateClip(activeClip.id, (prev) => {
-      const updated = {
-        ...prev,
-        segments: prev.segments.map((seg) => ({
-          ...seg,
-          words: seg.words.map((w) => {
-            const clean = w.text.toLowerCase().replace(/[^a-z0-9,-]/g, '');
-            if (powerWords.some((pw) => clean.includes(pw))) {
-              return { ...w, highlight: prev.keywordHighlight };
-            }
-            return w;
-          }),
-        })),
-      };
-      pushState(updated);
-      return updated;
+    const color: HighlightColor = activeClip.keywordHighlight ?? 'yellow';
+    const picked = new Set<string>();
+    activeClip.segments.forEach((seg) => {
+      let best: { id: string; len: number } | null = null;
+      for (const w of seg.words) {
+        const clean = w.text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+        if (/\p{N}/u.test(clean)) picked.add(w.id);
+        else if (clean.length >= 5 && !STOPWORDS.has(clean) && clean.length > (best?.len ?? 0)) {
+          best = { id: w.id, len: clean.length };
+        }
+      }
+      if (best) picked.add(best.id);
     });
-    onShowToast('Auto-highlighted key retention words');
+    edit((prev) => ({
+      segments: prev.segments.map((seg) => ({
+        ...seg,
+        words: seg.words.map((w) => (picked.has(w.id) ? { ...w, highlight: color } : w)),
+      })),
+    }));
+    onShowToast(`Highlighted ${picked.size} keyword(s)`);
   };
 
-  const handleChangeWordHighlight = (wordId: string, color: HighlightColor) => {
-    onUpdateClip(activeClip.id, (prev) => {
-      const updated = {
-        ...prev,
-        segments: prev.segments.map((seg) => ({
-          ...seg,
-          words: seg.words.map((w) =>
-            w.id === wordId ? { ...w, highlight: w.highlight === color ? null : color } : w
-          ),
-        })),
-      };
-      pushState(updated);
-      return updated;
-    });
-  };
+  const handleChangeWordHighlight = (wordId: string, color: HighlightColor) =>
+    edit((prev) => ({
+      segments: prev.segments.map((seg) => ({
+        ...seg,
+        words: seg.words.map((w) =>
+          w.id === wordId ? { ...w, highlight: w.highlight === color ? null : color } : w
+        ),
+      })),
+    }));
 
-  // Open SFX modal prefilled at word
-  const handleInjectSfxAtWord = (word: TranscriptWord) => {
-    setSfxInitialTime(word.start);
-    setSfxModalOpen(true);
-  };
-
-  // Open B-Roll modal prefilled at word
-  const handleInjectBrollAtWord = (word: TranscriptWord) => {
-    setBrollInitialTime(word.start);
-    setBrollModalOpen(true);
-  };
-
+  // ------------------------------------------------------------------ timeline edits
   const handleAddSfx = (marker: Omit<SfxMarker, 'id'>) => {
-    onUpdateClip(activeClip.id, (prev) => {
-      const updated = {
-        ...prev,
-        sfxMarkers: [...prev.sfxMarkers, { ...marker, id: `sfx-${Date.now()}` }],
-      };
-      pushState(updated);
-      return updated;
-    });
+    edit((prev) => ({ sfxMarkers: [...prev.sfxMarkers, { ...marker, id: `sfx-${Date.now()}` }] }));
     playSfxPreview(marker.type, volume);
-    onShowToast(`Added ${marker.label} at ${marker.time.toFixed(2)}s`);
   };
 
-  const handleAddBroll = (item: Omit<BrollItem, 'id'>) => {
-    onUpdateClip(activeClip.id, (prev) => {
-      const updated = {
-        ...prev,
-        brollItems: [...prev.brollItems, { ...item, id: `br-${Date.now()}` }],
-      };
-      pushState(updated);
-      return updated;
-    });
-    onShowToast(`Inserted "${item.label}" on Track V2`);
-  };
+  const handleAddBroll = (item: Omit<BrollItem, 'id'>) =>
+    edit((prev) => ({ brollItems: [...prev.brollItems, { ...item, id: `br-${Date.now()}` }] }));
 
   const handleSplitAtPlayhead = () => {
-    if (playhead <= 0.4 || playhead >= activeClip.duration - 0.4) return;
-    onUpdateClip(activeClip.id, (prev) => {
-      if (prev.splitPoints.some((sp) => Math.abs(sp - playhead) < 0.35)) {
-        return prev;
-      }
-      const updated = {
-        ...prev,
-        splitPoints: [...prev.splitPoints, playhead].sort((a, b) => a - b),
-      };
-      pushState(updated);
-      return updated;
-    });
-    playSfxPreview('tick', volume * 0.5);
-    onShowToast(`Split clip at ${playhead.toFixed(2)}s`);
+    const { trimStart, trimEnd, splitPoints } = activeClip;
+    if (playhead <= trimStart + 0.2 || playhead >= trimEnd - 0.2) {
+      onShowToast('Move the playhead inside the clip to split it');
+      return;
+    }
+    if (splitPoints.some((sp) => Math.abs(sp - playhead) < 0.2)) return;
+    edit((prev) => ({ splitPoints: [...prev.splitPoints, playhead].sort((a, b) => a - b) }));
   };
 
-  const handleApplySilenceTrim = (intervals: SilenceInterval[]) => {
-    if (intervals.length === 0) return;
-    const totalDurationSaved = intervals.reduce((acc, inv) => acc + inv.duration, 0);
-    onUpdateClip(activeClip.id, (prev) => {
-      const nextTrimEnd = Math.max(
-        prev.trimStart + 4,
-        Number((prev.trimEnd - totalDurationSaved).toFixed(2))
-      );
-      const updated = {
-        ...prev,
-        trimEnd: nextTrimEnd,
-      };
-      pushState(updated);
-      return updated;
-    });
-    onShowToast(`Applied silence trim: tightened duration by -${totalDurationSaved.toFixed(2)}s`);
+  /** Cut the part between the two split points around the playhead. */
+  const handleDeleteSection = () => {
+    if (activeClip.splitPoints.length === 0) {
+      onShowToast('Split the clip first, then delete the section under the playhead');
+      return;
+    }
+    const edges = [
+      activeClip.trimStart,
+      ...activeClip.splitPoints.filter((p) => p > activeClip.trimStart && p < activeClip.trimEnd),
+      activeClip.trimEnd,
+    ];
+    const i = edges.findIndex((e, k) => k < edges.length - 1 && playhead >= e && playhead < edges[k + 1]);
+    if (i < 0) return;
+    const cut = newCut(edges[i], edges[i + 1], 'manual');
+    if (keepRanges({ ...activeClip, cuts: [...activeClip.cuts, cut] }).length === 0) {
+      onShowToast('That is the last part of the clip, so it cannot be deleted');
+      return;
+    }
+    edit((prev) => ({ cuts: [...prev.cuts, cut] }));
   };
+
+  const handleApplySilenceCuts = (intervals: SilenceInterval[]) => {
+    // Leave a short breath on both sides so words are never clipped.
+    const pad = 0.08;
+    const cuts = intervals
+      .filter((i) => i.end - i.start > pad * 2 + 0.1)
+      .map((i) => newCut(i.start + pad, i.end - pad, 'silence'));
+    const before = editedDuration(keeps);
+    const after = keepRanges({ ...activeClip, cuts: [...activeClip.cuts, ...cuts] });
+    if (after.length === 0) {
+      onShowToast('Those pauses cover the whole clip, so nothing was cut');
+      return;
+    }
+    edit((prev) => ({ cuts: [...prev.cuts, ...cuts] }));
+    onShowToast(`Removed ${cuts.length} pause(s): ${(before - editedDuration(after)).toFixed(1)}s shorter`);
+  };
+
+  // Keyboard shortcuts. The ref always holds this render's handlers, so they never act on stale edits.
+  const modalOpen = sfxAt !== null || brollAt !== null || silenceModalOpen;
+  const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  onKeyRef.current = (e) => {
+    const target = e.target as HTMLElement;
+    if (modalOpen || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+    const key = e.key.toLowerCase();
+    const run = (fn: () => void) => {
+      e.preventDefault();
+      fn();
+    };
+    if (e.ctrlKey || e.metaKey) {
+      if (key === 'z') run(e.shiftKey ? handleRedo : handleUndo);
+      else if (key === 'y') run(handleRedo);
+      else if (key === 's') run(handleSave);
+      return;
+    }
+    if (e.code === 'Space') {
+      if (target.tagName === 'BUTTON') target.blur(); // Space would also click the focused button
+      run(togglePlay);
+    } else if (key === 's') run(handleSplitAtPlayhead);
+    else if (e.key === 'ArrowLeft') run(() => seek(playhead - 0.5));
+    else if (e.key === 'ArrowRight') run(() => seek(playhead + 0.5));
+    else if (e.key === 'Delete' && selectedIds.length > 0) run(() => handleToggleCutWords(selectedIds));
+  };
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => onKeyRef.current(e);
+    window.addEventListener('keydown', listener);
+    return () => window.removeEventListener('keydown', listener);
+  }, []);
 
   const primaryClips = clips.slice(0, 4);
-  const extraClips = clips.slice(4);
 
   return (
     <div className="flex flex-col w-full">
@@ -437,11 +394,11 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
-            onClick={onBackToProjects}
+            onClick={onBackToProject}
             className="flex items-center gap-1.5 text-[#ccc3d8] hover:text-[#d2bbff] transition-colors text-[12px] group whitespace-nowrap"
           >
             <ArrowLeft className="w-4 h-4 group-hover:-translate-x-0.5 transition-transform" />
-            <span>Projects</span>
+            <span>Clip Studio</span>
             <span className="text-[#4a4455]">/</span>
             <span className="text-[#e5e1e4] font-semibold text-[13px] tracking-tight truncate max-w-[230px] sm:max-w-none">
               {projectTitle}
@@ -468,7 +425,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
                 >
                   <span>{c.number}</span>
                   <span className={isSelected ? 'text-[#ede0ff]' : 'text-[#4edea3]'}>
-                    {c.viralityScore.toFixed(1)}
+                    {c.viralityScore > 0 ? c.viralityScore : 'Manual'}
                   </span>
                 </button>
               );
@@ -488,7 +445,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
                 <div className="px-2 py-1 text-[11px] font-mono text-[#958da1]">
                   All Project Clips ({clips.length})
                 </div>
-                {(extraClips.length > 0 ? clips : clips).map((c) => (
+                {clips.map((c) => (
                   <button
                     key={c.id}
                     type="button"
@@ -506,7 +463,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
                       #{c.number} · {c.title}
                     </span>
                     <span className="font-mono text-[#4edea3] ml-2 tabular-nums">
-                      {c.viralityScore.toFixed(1)}
+                      {c.viralityScore > 0 ? c.viralityScore : 'Manual'}
                     </span>
                   </button>
                 ))}
@@ -520,7 +477,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
           <button
             type="button"
             onClick={handleUndo}
-            disabled={historyIdx === 0}
+            disabled={!historyState.canUndo}
             title="Undo (Ctrl+Z)"
             aria-label="Undo"
             className="p-1.5 rounded-lg bg-[#201f22] hover:bg-[#2a2a2c] text-[#ccc3d8] hover:text-[#e5e1e4] disabled:opacity-35 transition-colors"
@@ -530,7 +487,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
           <button
             type="button"
             onClick={handleRedo}
-            disabled={historyIdx >= history.length - 1}
+            disabled={!historyState.canRedo}
             title="Redo (Ctrl+Y)"
             aria-label="Redo"
             className="p-1.5 rounded-lg bg-[#201f22] hover:bg-[#2a2a2c] text-[#ccc3d8] hover:text-[#e5e1e4] disabled:opacity-35 transition-colors"
@@ -540,7 +497,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
 
           <button
             type="button"
-            onClick={handleSaveToBackend}
+            onClick={handleSave}
             disabled={isSaving}
             className="px-3 py-1.5 rounded-lg bg-[#201f22] hover:bg-[#2a2a2c] text-[#ccc3d8] hover:text-[#e5e1e4] text-[12px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
@@ -552,7 +509,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
             type="button"
             onClick={() => {
               onResetClip(activeClip.id);
-              onShowToast(`Reset Clip ${activeClip.number} to defaults`);
+              onShowToast(`Reset clip ${activeClip.number}. Press Undo to get your edits back.`);
             }}
             className="px-3 py-1.5 rounded-lg bg-[#201f22] hover:bg-[#2a2a2c] text-[#ccc3d8] hover:text-[#e5e1e4] text-[12px] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
@@ -562,11 +519,12 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
 
           <button
             type="button"
-            onClick={() => onScheduleAutopilot(activeClip)}
+            onClick={onBackToProject}
+            title="Export first, then schedule or publish the clip from its card in Clip Studio"
             className="px-3.5 py-1.5 rounded-lg bg-[#2a2a2c] hover:bg-[#39393b] text-[#e5e1e4] text-[12px] font-medium flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <CalendarClock className="w-3.5 h-3.5 text-[#d2bbff]" />
-            <span>Autopilot</span>
+            <span>Publish in Clip Studio</span>
           </button>
 
           <button
@@ -584,158 +542,91 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
       <div className="grid grid-cols-12 gap-2 p-2 bg-[#0e0e10]">
         <TranscriptPanel
           clip={activeClip}
+          keeps={keeps}
           playhead={playhead}
           searchQuery={searchQuery}
           onSearchChange={setSearchQuery}
-          selectedWordId={selectedWordId}
+          selectedIds={selectedIds}
           onSelectWord={handleSelectWord}
+          onToggleCutWords={handleToggleCutWords}
           onUpdateWordText={handleUpdateWordText}
           onRemoveFillers={handleRemoveFillers}
           onAutoHighlight={handleAutoHighlight}
           onChangeWordHighlight={handleChangeWordHighlight}
-          onInjectSfxAtWord={handleInjectSfxAtWord}
-          onInjectBrollAtWord={handleInjectBrollAtWord}
+          onInjectSfxAtWord={(w) => setSfxAt(w.start)}
+          onInjectBrollAtWord={(w) => setBrollAt(w.start)}
         />
 
         <VideoPlayerPanel
           clip={activeClip}
+          keeps={keeps}
+          preview={preview}
+          videoRef={videoRef}
           playhead={playhead}
           isPlaying={isPlaying}
           isLooping={isLooping}
           volume={volume}
           playbackSpeed={playbackSpeed}
           brandKit={brandKit}
-          onTogglePlay={() => setIsPlaying((p) => !p)}
-          onStepFrame={(delta) =>
-            setPlayhead((p) => Math.min(activeClip.duration, Math.max(0, p + delta)))
-          }
+          onTogglePlay={togglePlay}
+          onStepFrame={(delta) => seek(playhead + delta)}
           onToggleLoop={() => setIsLooping((l) => !l)}
           onChangeVolume={setVolume}
           onCycleSpeed={() =>
-            setPlaybackSpeed((s) =>
-              s === 1.0 ? 1.25 : s === 1.25 ? 1.5 : s === 1.5 ? 2.0 : s === 2.0 ? 0.5 : 1.0
-            )
+            setPlaybackSpeed((v) => (v === 1.0 ? 1.25 : v === 1.25 ? 1.5 : v === 1.5 ? 2.0 : v === 2.0 ? 0.5 : 1.0))
           }
-          onChangeHudMode={(hudMode: HudMode) =>
-            onUpdateClip(activeClip.id, (prev) => {
-              const updated = { ...prev, hudMode };
-              pushState(updated);
-              return updated;
-            })
-          }
+          onChangeHudMode={(hudMode) => edit(() => ({ hudMode }))}
         />
 
         <DiagnosticsPanel
           clip={activeClip}
-          playhead={playhead}
-          onChangeReframeMode={(reframeMode: ReframeMode) =>
-            onUpdateClip(activeClip.id, (prev) => {
-              const updated = { ...prev, reframeMode };
-              pushState(updated);
-              return updated;
-            })
-          }
-          onChangeAspectRatio={(aspectRatio: AspectRatioMode) =>
-            onUpdateClip(activeClip.id, (prev) => {
-              const updated = { ...prev, aspectRatio };
-              pushState(updated);
-              return updated;
-            })
-          }
-          onChangeTypeface={(typeface: string) =>
-            onUpdateClip(activeClip.id, (prev) => {
-              const updated = { ...prev, typeface };
-              pushState(updated);
-              return updated;
-            })
-          }
-          onChangeTextCase={(textCase: TextCaseMode) =>
-            onUpdateClip(activeClip.id, (prev) => {
-              const updated = { ...prev, textCase };
-              pushState(updated);
-              return updated;
-            })
-          }
-          onChangeKeywordHighlight={(keywordHighlight: HighlightColor) =>
-            onUpdateClip(activeClip.id, (prev) => {
-              const updated = { ...prev, keywordHighlight };
-              pushState(updated);
-              return updated;
-            })
-          }
-          onToggleAutoEmojis={() =>
-            onUpdateClip(activeClip.id, (prev) => {
-              const updated = { ...prev, autoInsertEmojis: !prev.autoInsertEmojis };
-              pushState(updated);
-              return updated;
-            })
-          }
+          keeps={keeps}
+          onEdit={(patch) => edit(() => patch)}
           onOpenPresets={onOpenPresets}
         />
       </div>
 
-      {/* Bottom Multi-Track Timeline Editor */}
       <TimelineEditor
         clip={activeClip}
+        keeps={keeps}
         playhead={playhead}
         volume={volume}
-        onSeek={(time) => setPlayhead(time)}
+        onSeek={seek}
         onSplitAtPlayhead={handleSplitAtPlayhead}
+        onDeleteSection={handleDeleteSection}
         onSilenceDetect={() => setSilenceModalOpen(true)}
-        onChangeTrim={(trimStart, trimEnd) =>
-          onUpdateClip(activeClip.id, (prev) => {
-            const updated = { ...prev, trimStart, trimEnd };
-            pushState(updated);
-            return updated;
-          })
-        }
-        onRemoveBroll={(id) =>
-          onUpdateClip(activeClip.id, (prev) => {
-            const updated = {
-              ...prev,
-              brollItems: prev.brollItems.filter((b) => b.id !== id),
-            };
-            pushState(updated);
-            return updated;
-          })
-        }
-        onRemoveSfx={(id) =>
-          onUpdateClip(activeClip.id, (prev) => {
-            const updated = {
-              ...prev,
-              sfxMarkers: prev.sfxMarkers.filter((s) => s.id !== id),
-            };
-            pushState(updated);
-            return updated;
-          })
-        }
+        onAddSfx={() => setSfxAt(playhead)}
+        onAddBroll={() => setBrollAt(playhead)}
+        onRestoreCut={(id) => edit((prev) => ({ cuts: prev.cuts.filter((c) => c.id !== id) }))}
+        onChangeTrim={(trimStart, trimEnd) => edit(() => ({ trimStart, trimEnd }))}
+        onRemoveBroll={(id) => edit((prev) => ({ brollItems: prev.brollItems.filter((b) => b.id !== id) }))}
+        onRemoveSfx={(id) => edit((prev) => ({ sfxMarkers: prev.sfxMarkers.filter((m) => m.id !== id) }))}
       />
 
-      {/* SFX Insertion Modal */}
-      <SfxModal
-        isOpen={sfxModalOpen}
-        initialTime={sfxInitialTime}
-        duration={activeClip.duration}
-        onClose={() => setSfxModalOpen(false)}
-        onAddSfx={handleAddSfx}
-      />
-
-      {/* B-Roll Insertion Modal */}
-      <BrollModal
-        isOpen={brollModalOpen}
-        initialTime={brollInitialTime}
-        duration={activeClip.duration}
-        onClose={() => setBrollModalOpen(false)}
-        onAddBroll={handleAddBroll}
-      />
-
-      {/* Silence Detect & Auto-Trim Modal */}
+      {/* Mounted only while open, so each one starts from the word or playhead it was opened at. */}
+      {sfxAt !== null && (
+        <SfxModal
+          isOpen
+          initialTime={+sfxAt.toFixed(2)}
+          duration={activeClip.duration}
+          onClose={() => setSfxAt(null)}
+          onAddSfx={handleAddSfx}
+        />
+      )}
+      {brollAt !== null && (
+        <BrollModal
+          isOpen
+          initialTime={+brollAt.toFixed(2)}
+          duration={activeClip.duration}
+          onClose={() => setBrollAt(null)}
+          onAddBroll={handleAddBroll}
+        />
+      )}
       <SilenceModal
         isOpen={silenceModalOpen}
         clipId={activeClip.id}
-        duration={activeClip.duration}
         onClose={() => setSilenceModalOpen(false)}
-        onApplyTrim={handleApplySilenceTrim}
+        onApplyCuts={handleApplySilenceCuts}
       />
     </div>
   );

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Check, Palette, ShieldCheck, Sparkles } from 'lucide-react';
 import { BrandKitConfig, HighlightColor } from '../types/studio';
+import { CAPTION_FONTS } from '../data/captionPresets';
 
 interface BrandKitViewProps {
   brandKit: BrandKitConfig;
@@ -47,7 +48,7 @@ export const BrandKitView: React.FC<BrandKitViewProps> = ({
           className="px-4 py-2 rounded-lg bg-[#7c3aed] hover:bg-[#732ee4] text-[#ede0ff] text-[13px] font-semibold flex items-center gap-2 shadow-[0_0_16px_rgba(124,58,237,0.35)] whitespace-nowrap"
         >
           <Sparkles className="w-4 h-4" />
-          <span>Sync Defaults to Inspector</span>
+          <span>Apply to open editor clips</span>
         </button>
       </div>
 
@@ -88,10 +89,9 @@ export const BrandKitView: React.FC<BrandKitViewProps> = ({
                 className="px-3 py-2 rounded-lg bg-[#0e0e10] text-[#e5e1e4] text-[13px] ring-1 ring-[#4a4455]/35 focus:outline-none focus:ring-[#d2bbff]"
               >
                 <option value="">Template default (DejaVu Sans)</option>
-                <option>Plus Jakarta Sans</option>
-                <option>Montserrat Black</option>
-                <option>Beast Bold</option>
-                <option>Futura Heavy</option>
+                {CAPTION_FONTS.map((f) => (
+                  <option key={f}>{f}</option>
+                ))}
               </select>
               <span className="text-[11px] text-[#958da1]">
                 The font must be installed on the machine running the backend, or captions fall back to a system font.
@@ -201,10 +201,10 @@ export const BrandKitView: React.FC<BrandKitViewProps> = ({
                     : 'text-[#d2bbff]'
                 }`}
               >
-                {brandKit.defaultTextCase === 'uppercase' ? 'HUNDRED-FOLD' : 'Hundred-Fold'}
+                {brandKit.defaultTextCase === 'uppercase' ? 'BIG' : 'big'}
               </span>
               <span className="font-[var(--font-display)] text-[20px] font-extrabold text-[#e5e1e4]">
-                {brandKit.defaultTextCase === 'uppercase' ? 'LEAP!' : 'Leap!'}
+                {brandKit.defaultTextCase === 'uppercase' ? 'MOMENT!' : 'moment!'}
               </span>
             </div>
 
@@ -229,7 +229,7 @@ export const BrandKitView: React.FC<BrandKitViewProps> = ({
                       : 'bg-[#0e0e10] text-[#958da1]'
                   }`}
                 >
-                  {tc === 'uppercase' ? 'ALL CAPS' : 'Title'}
+                  {tc === 'uppercase' ? 'ALL CAPS' : 'As spoken'}
                 </button>
               ))}
             </div>

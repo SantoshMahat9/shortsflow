@@ -126,10 +126,17 @@ def join_notes(*notes: str | None) -> str | None:
 
 
 def plan_caption_mask(src_video: Path, start_sec: float, end_sec: float, subtitle_mode: str) -> tuple[tuple[float, float] | None, str | None]:
-    """For 'replace' mode, find the burned-in caption band to blur. Returns (band, note for the user)."""
-    if subtitle_mode != "replace":
+    """
+    Find burned-in captions to blur whenever new captions are added ('generate' and 'replace'), so a video
+    never shows two sets. Only 'original' keeps the source's captions, and it adds none of its own.
+    Returns (band, note for the user).
+    """
+    if subtitle_mode == "original":
         return None, None
-    band = detect_burned_caption_band(src_video, start_sec, max(1.0, end_sec - start_sec))
+    # Very short clips show too few captions to recognise, so look at 30s or more around them.
+    length = max(30.0, end_sec - start_sec)
+    window_start = max(0.0, (start_sec + end_sec - length) / 2)
+    band = detect_burned_caption_band(src_video, window_start, length)
     if band is None:
         return None, "No burned-in captions were found in this clip, so only new captions were added."
     where = "top" if band[1] <= 0.5 else "bottom"

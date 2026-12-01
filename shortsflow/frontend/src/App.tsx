@@ -5,7 +5,6 @@ import {
   getAutomationSettings,
   getHealth,
   listJobs,
-  mediaUrl,
   updateAutomationSettings,
   uploadVideoJob,
 } from './api';
@@ -20,12 +19,8 @@ import { LibraryView } from './components/LibraryView';
 import { PresetsModal } from './components/PresetsModal';
 import { ResultsView } from './components/ResultsView';
 import { Sidebar } from './components/Sidebar';
-import { UpgradeModal } from './components/UpgradeModal';
-import {
-  INITIAL_BRAND_KIT,
-  INITIAL_CLIPS,
-  STUDIO_IMAGES,
-} from './data/mockStudioData';
+import { INITIAL_BRAND_KIT } from './data/captionPresets';
+import { buildStudioClip, saveStudioClip } from './utils/studioClip';
 import type {
   AutomationSettings,
   ClipRecord,
@@ -37,49 +32,7 @@ import type {
   BrandKitConfig,
   CaptionPreset,
   ClipData,
-  TranscriptWord,
 } from './types/studio';
-
-function generateWordsForClip(clip: ClipRecord): TranscriptWord[] {
-  if (clip.words && clip.words.length > 0) {
-    const baseOffset = clip.start_sec || 0;
-    const fillerSet = new Set(['um', 'uh', 'like', 'you know', 'basically', 'actually']);
-    return clip.words.map((w, i) => {
-      const start = Math.max(0, +(w.start - baseOffset).toFixed(2));
-      const end = Math.max(start + 0.1, +(w.end - baseOffset).toFixed(2));
-      const cleanText = (w.word || '').trim();
-      const lower = cleanText.toLowerCase().replace(/[^a-z]/g, '');
-      const isFiller = fillerSet.has(lower);
-      return {
-        id: `w-${clip.id}-${i}`,
-        text: cleanText,
-        start,
-        end,
-        isHookWord: start <= 3.2,
-        highlight: (i === 0 || i % 5 === 0) ? 'yellow' : null,
-        isFiller,
-      };
-    });
-  }
-
-  const sentence = `${clip.hook_title || 'Watch this moment'} ${clip.title || ''} ${clip.reason || 'High engagement reaction'}`.trim();
-  const rawWords = sentence.split(/\s+/).filter(Boolean);
-  const duration = Math.max(8, clip.end_sec - clip.start_sec);
-  const wordDuration = Math.min(0.55, duration / Math.max(rawWords.length, 1));
-
-  return rawWords.slice(0, 40).map((w, i) => {
-    const start = +(i * wordDuration).toFixed(2);
-    const end = +(start + wordDuration * 0.88).toFixed(2);
-    return {
-      id: `w-${clip.id}-${i}`,
-      text: w,
-      start,
-      end,
-      isHookWord: i === 0,
-      highlight: (i === 0 || i % 4 === 0) ? 'yellow' : null,
-    };
-  });
-}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('create');
@@ -90,14 +43,13 @@ export default function App() {
   const [autoSettings, setAutoSettings] = useState<AutomationSettings | null>(null);
 
   // Studio Inspector state
-  const [studioClips, setStudioClips] = useState<ClipData[]>(INITIAL_CLIPS);
-  const [activeClipId, setActiveClipId] = useState<string>('clip-02');
+  const [studioClips, setStudioClips] = useState<ClipData[]>([]);
+  const [activeClipId, setActiveClipId] = useState<string | null>(null);
   const [brandKit, setBrandKit] = useState<BrandKitConfig>(INITIAL_BRAND_KIT);
 
   // Studio Modals
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [upgradeOpen, setUpgradeOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -108,9 +60,11 @@ export default function App() {
   }, []);
 
   const activeClip = useMemo(
-    () => studioClips.find((c) => c.id === activeClipId) || studioClips[0],
+    () => studioClips.find((c) => c.id === activeClipId) ?? null,
     [studioClips, activeClipId]
   );
+  // Backend records of the clips open in the editor, so Reset can rebuild them from scratch.
+  const studioRecords = useRef(new Map<string, ClipRecord>());
 
   const handleUpdateStudioClip = useCallback(
     (clipId: string, updater: (prev: ClipData) => ClipData) => {
@@ -119,155 +73,69 @@ export default function App() {
     []
   );
 
-  const handleResetStudioClip = useCallback((clipId: string) => {
-    const original = INITIAL_CLIPS.find((c) => c.id === clipId);
-    if (!original) return;
-    setStudioClips((prev) => prev.map((c) => (c.id === clipId ? original : c)));
-  }, []);
+  const handleResetStudioClip = useCallback(
+    (clipId: string) => {
+      const record = studioRecords.current.get(clipId);
+      if (!record) return;
+      const fresh = buildStudioClip(
+        record,
+        autoSettings?.brand_kit ?? null,
+        jobs.find((j) => j.id === record.job_id)?.subtitle_mode,
+        false
+      );
+      setStudioClips((prev) => prev.map((c) => (c.id === clipId ? fresh : c)));
+    },
+    [autoSettings, jobs]
+  );
 
   const handleSelectPreset = (preset: CaptionPreset) => {
     if (!activeClip) return;
     handleUpdateStudioClip(activeClip.id, (prev) => ({
       ...prev,
       presetName: preset.name,
+      template: preset.template,
       typeface: preset.typeface,
       textCase: preset.textCase,
       keywordHighlight: preset.highlightColor,
-      autoInsertEmojis: preset.autoEmojis,
     }));
-    showToast(`Applied "${preset.name}" caption style to Timeline Studio`);
+    showToast(`Applied "${preset.name}" captions`);
   };
 
   const handleSyncBrandKit = () => {
+    if (studioClips.length === 0) {
+      showToast('No clips are open in the editor. New clips already use the Brand Kit.');
+      return;
+    }
     setStudioClips((prev) =>
       prev.map((c) => ({
         ...c,
         typeface: brandKit.defaultTypeface,
         textCase: brandKit.defaultTextCase,
         keywordHighlight: brandKit.primaryAccent,
-        autoInsertEmojis: brandKit.autoEmojis,
       }))
     );
-    showToast('Synced Brand Kit typography & colors across Studio Inspector');
+    showToast(`Brand Kit applied to ${studioClips.length} open clip(s)`);
   };
 
-  // Convert a backend generated clip into Timeline Studio Inspector
-  const handleOpenClipInInspector = (clip: ClipRecord) => {
-    const duration = Math.max(8, Math.round(clip.end_sec - clip.start_sec));
-    const convertedId = `studio-${clip.id}`;
-    const videoUrl = clip.video_path ? mediaUrl(clip.video_path) : null;
-    const thumbUrl = clip.thumbnail_path ? mediaUrl(clip.thumbnail_path) : STUDIO_IMAGES.mainSpeaker;
-
-    const existing = studioClips.find((c) => c.id === convertedId);
-    if (existing) {
-      setStudioClips((prev) =>
-        prev.map((c) =>
-          c.id === convertedId
-            ? { ...c, videoUrl, thumbnailUrl: thumbUrl, speakerImage: thumbUrl }
-            : c
-        )
-      );
-      setActiveClipId(convertedId);
-      setActiveTab('inspector');
-      showToast(`Loaded "${clip.title}" into Timeline Inspector`);
-      return;
-    }
-
-    const words = generateWordsForClip(clip);
-
-    const savedState = (clip.editor_state || {}) as any;
-
-    const newStudioClip: ClipData = {
-      id: convertedId,
-      projectId: clip.job_id,
-      number: String(clip.rank),
-      title: clip.title || clip.hook_title || `Clip #${clip.rank}`,
-      viralityScore: clip.virality_score,
-      hookRankLabel: 'Viral Tier S',
-      hookDiagnosticsScore: Math.min(99, Math.round(clip.virality_score * 1.05)),
-      hookSummary: clip.reason || 'High conversational engagement & fast pacing',
-      retentionDeltaLabel: '+14.2% vs avg',
-      retentionCurve: [85, 92, 94, 89, 84, 82, 88, 91, 87, 85],
-      pacingWpm: 178,
-      pacingLabel: '178 wpm · Fast',
-      rewatchScore: 8.9,
-      rewatchLabel: 'High Loop',
-      duration,
-      initialPlayhead: 0,
-      videoUrl,
-      thumbnailUrl: thumbUrl,
-      speakerImage: thumbUrl,
-      secondarySpeakerImage: thumbUrl,
-      presetName:
-        clip.caption_template === 'hormozi'
-          ? 'Hormozi Pop'
-          : clip.caption_template === 'beast'
-            ? 'MrBeast Energy'
-            : clip.caption_template === 'karaoke'
-              ? 'Karaoke Bounce'
-              : clip.caption_template === 'box'
-                ? 'Minimal Box'
-                : 'Clean Subtitles',
-      typeface: savedState.typeface || brandKit.defaultTypeface || 'Montserrat Black',
-      textCase: savedState.text_case || brandKit.defaultTextCase || 'uppercase',
-      keywordHighlight: savedState.keyword_highlight || brandKit.primaryAccent || 'yellow',
-      autoInsertEmojis: savedState.auto_insert_emojis ?? (brandKit.autoEmojis ?? true),
-      hudMode: 'clean',
-      reframeMode: savedState.reframe_mode || 'auto-follow',
-      aspectRatio: savedState.aspect_ratio || '9:16',
-      trimStart: savedState.trim_start ?? 0,
-      trimEnd: savedState.trim_end ?? duration,
-      splitPoints: [],
-      segments: savedState.segments || [
-        {
-          id: `seg-${clip.id}-1`,
-          label: 'Hook Opening',
-          badgeText: 'Hook Zone',
-          badgeTone: 'tertiary',
-          start: 0,
-          end: Math.min(duration, 3.2),
-          words: words.slice(0, 8),
-        },
-        {
-          id: `seg-${clip.id}-2`,
-          label: 'Core Climax',
-          badgeText: 'Engagement Peak',
-          badgeTone: 'primary',
-          start: Math.min(duration, 3.2),
-          end: duration,
-          words: words.slice(8),
-        },
-      ],
-      brollItems: savedState.broll_items || [
-        {
-          id: `broll-${clip.id}-1`,
-          label: 'B-Roll Cutaway',
-          icon: 'sparkles',
-          start: 1.5,
-          duration: 2.0,
-          imageUrl: STUDIO_IMAGES.brollServer,
-        },
-      ],
-      sfxMarkers: savedState.sfx_markers || [
-        { id: `sfx-${clip.id}-1`, label: 'Whoosh Hit', time: 0.5, type: 'whoosh' },
-        { id: `sfx-${clip.id}-2`, label: 'Bass Boom', time: Math.min(duration - 1, 3.5), type: 'boom' },
-      ],
-      speechChunks: savedState.speech_chunks || [
-        {
-          id: `chunk-${clip.id}-1`,
-          text: clip.hook_title || 'Watch this moment unfold',
-          start: 0,
-          end: Math.min(duration, 3.2),
-          isClimax: true,
-        },
-      ],
-    };
-
-    setStudioClips((prev) => [newStudioClip, ...prev]);
-    setActiveClipId(newStudioClip.id);
+  // Open a generated clip in the editor, with the rest of its project in the clip switcher.
+  const handleOpenClipInInspector = (clip: ClipRecord, jobClips: ClipRecord[]) => {
+    const editable = jobClips.filter((c) => c.status === 'READY' || c.status === 'APPROVED' || c.id === clip.id);
+    const jobSubtitleMode = jobs.find((j) => j.id === clip.job_id)?.subtitle_mode;
+    editable.forEach((c) => studioRecords.current.set(c.id, c));
+    setStudioClips((prev) => [
+      ...prev.filter((c) => c.projectId !== clip.job_id),
+      // Keep unsaved edits of clips that were already open.
+      ...editable.map(
+        (c) => prev.find((p) => p.id === c.id) ?? buildStudioClip(c, autoSettings?.brand_kit ?? null, jobSubtitleMode)
+      ),
+    ]);
+    setActiveClipId(clip.id);
     setActiveTab('inspector');
-    showToast(`Loaded Clip #${clip.rank} into Timeline Inspector`);
   };
+
+  const handleSaveStudioClip = useCallback(async (clip: ClipData) => {
+    studioRecords.current.set(clip.id, await saveStudioClip(clip));
+  }, []);
 
   const refreshJobs = async () => {
     try {
@@ -316,6 +184,7 @@ export default function App() {
     }, 600);
   };
 
+  const editorOpen = activeTab === 'inspector' && activeClip !== null;
   const totalClips = jobs.reduce((acc, j) => acc + j.clips.length, 0);
 
   return (
@@ -326,8 +195,8 @@ export default function App() {
         totalJobs={jobs.length}
         totalClips={totalClips}
         autopilotEnabled={Boolean(autoSettings?.autopilot_enabled)}
-        onOpenPresets={() => setPresetsOpen(true)}
-        onOpenExport={() => setExportOpen(true)}
+        onOpenPresets={editorOpen ? () => setPresetsOpen(true) : undefined}
+        onOpenExport={editorOpen ? () => setExportOpen(true) : undefined}
       />
 
       <Header
@@ -336,8 +205,8 @@ export default function App() {
         health={health}
         onNewJob={() => setActiveTab('create')}
         onSelectTab={(t) => setActiveTab(t)}
-        onOpenPresets={() => setPresetsOpen(true)}
-        onOpenExport={() => setExportOpen(true)}
+        onOpenPresets={editorOpen ? () => setPresetsOpen(true) : undefined}
+        onOpenExport={editorOpen ? () => setExportOpen(true) : undefined}
       />
 
       <main className="lg:pl-60 pt-16">
@@ -378,6 +247,7 @@ export default function App() {
                 setJobs((prev) => prev.map((item) => (item.id === j.id ? j : item)));
               }}
               onOpenSchedule={() => setActiveTab('calendar')}
+              onOpenInspector={handleOpenClipInInspector}
             />
           )}
 
@@ -387,19 +257,25 @@ export default function App() {
             </div>
           )}
 
+          {activeTab === 'inspector' && !activeClip && (
+            <div className="rounded-2xl border border-outline-variant/25 bg-surface-container-low p-10 text-center text-sm text-on-surface-variant">
+              No clip is open. Go to Clip Studio and press <strong>Edit clip</strong> on any finished clip.
+            </div>
+          )}
+
           {activeTab === 'inspector' && activeClip && (
             <InspectorView
-              projectTitle={activeJobTitle || 'Viral Video Project'}
-              clips={studioClips}
+              projectTitle={jobs.find((j) => j.id === activeClip.projectId)?.title || 'Project'}
+              clips={studioClips.filter((c) => c.projectId === activeClip.projectId)}
               activeClip={activeClip}
               brandKit={brandKit}
-              onSelectClip={(cid) => setActiveClipId(cid)}
+              onSelectClip={setActiveClipId}
               onUpdateClip={handleUpdateStudioClip}
               onResetClip={handleResetStudioClip}
-              onBackToProjects={() => setActiveTab('library')}
-              onScheduleAutopilot={(clip) => {
-                showToast(`Scheduled "${clip.title}" to Channel Release Calendar`);
-                setActiveTab('calendar');
+              onSaveClip={handleSaveStudioClip}
+              onBackToProject={() => {
+                setActiveJobId(activeClip.projectId);
+                setActiveTab('results');
               }}
               onOpenExport={() => setExportOpen(true)}
               onOpenPresets={() => setPresetsOpen(true)}
@@ -447,7 +323,7 @@ export default function App() {
       {presetsOpen && (
         <PresetsModal
           isOpen={presetsOpen}
-          activePresetName={activeClip?.presetName || 'Hormozi Pop'}
+          activePresetName={activeClip?.presetName || ''}
           onSelectPreset={handleSelectPreset}
           onClose={() => setPresetsOpen(false)}
         />
@@ -458,23 +334,9 @@ export default function App() {
         <ExportModal
           isOpen={exportOpen}
           clip={activeClip}
-          onCompleteRender={() => {
-            showToast(`Short rendered and saved successfully!`);
-          }}
+          onSaveClip={handleSaveStudioClip}
+          onCompleteRender={() => showToast('Export finished')}
           onClose={() => setExportOpen(false)}
-        />
-      )}
-
-      {/* Upgrade / Quota Modal */}
-      {upgradeOpen && (
-        <UpgradeModal
-          isOpen={upgradeOpen}
-          currentLimit={60}
-          onSelectPlan={(newLimit) => {
-            showToast(`Upgraded render quota to ${newLimit} mins / month!`);
-            setUpgradeOpen(false);
-          }}
-          onClose={() => setUpgradeOpen(false)}
         />
       )}
 

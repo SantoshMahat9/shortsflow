@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Sparkles, X } from 'lucide-react';
-import { CAPTION_PRESETS } from '../data/mockStudioData';
+import { Check, X } from 'lucide-react';
+import { CAPTION_PRESETS, TEMPLATE_LOOK } from '../data/captionPresets';
 import { CaptionPreset, HighlightColor } from '../types/studio';
 
 interface PresetsModalProps {
@@ -39,7 +39,7 @@ export const PresetsModal: React.FC<PresetsModalProps> = ({
         <div className="px-6 py-4 border-b border-[#4a4455]/30 flex items-center justify-between gap-4">
           <div>
             <h2 className="font-[var(--font-display)] text-[18px] font-semibold text-[#e5e1e4]">
-              Caption Style Presets (24)
+              Caption Style Presets ({CAPTION_PRESETS.length})
             </h2>
             <p className="text-[12px] text-[#958da1]">
               Select a kinetic subtitle template to apply to the current clip
@@ -57,7 +57,7 @@ export const PresetsModal: React.FC<PresetsModalProps> = ({
 
         {/* Category Filter Tabs */}
         <div className="px-6 py-3 border-b border-[#4a4455]/20 flex items-center gap-2 overflow-x-auto">
-          {(['All', 'High-Retention', 'Creator', 'Editorial', 'Minimal'] as const).map(
+          {(['All', 'Templates', 'Styles'] as const).map(
             (cat) => (
               <button
                 key={cat}
@@ -79,7 +79,8 @@ export const PresetsModal: React.FC<PresetsModalProps> = ({
         <div className="p-6 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           {filtered.map((preset) => {
             const isSelected = preset.name === activePresetName;
-            const words = preset.sampleLine.split(' ');
+            const look = TEMPLATE_LOOK[preset.template];
+            const upper = preset.textCase ? preset.textCase === 'uppercase' : look.uppercase;
             return (
               <button
                 key={preset.id}
@@ -107,25 +108,26 @@ export const PresetsModal: React.FC<PresetsModalProps> = ({
 
                 {/* Mini Live Preview Box */}
                 <div className="w-full py-4 px-3 rounded-lg bg-[#0e0e10] flex items-center justify-center gap-1.5">
-                  {words.map((w, idx) => {
-                    const isAccent = w.toLowerCase() === preset.accentWord.toLowerCase();
-                    return (
-                      <span
-                        key={idx}
-                        className={`font-[var(--font-display)] text-[16px] font-extrabold tracking-tight ${
-                          preset.textCase === 'uppercase' ? 'uppercase' : ''
-                        } ${isAccent ? COLOR_MAP[preset.highlightColor] : 'text-[#e5e1e4]'}`}
-                      >
-                        {w}
-                      </span>
-                    );
-                  })}
-                  {preset.autoEmojis && <Sparkles className="w-3.5 h-3.5 text-yellow-300" />}
+                  {['Watch', 'this', 'moment'].map((w, idx) => (
+                    <span
+                      key={w}
+                      style={{
+                        fontFamily: preset.typeface || 'DejaVu Sans, Arial, sans-serif',
+                        color: idx === 2 && !preset.highlightColor ? look.color : undefined,
+                        backgroundColor: look.box ? '#7C3AED' : undefined,
+                      }}
+                      className={`px-0.5 text-[16px] font-extrabold tracking-tight ${upper ? 'uppercase' : ''} ${
+                        idx === 2 && preset.highlightColor ? COLOR_MAP[preset.highlightColor] : 'text-[#e5e1e4]'
+                      }`}
+                    >
+                      {w}
+                    </span>
+                  ))}
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-[#958da1]">
-                  <span>{preset.typeface}</span>
-                  <span>{preset.textCase === 'uppercase' ? 'ALL CAPS' : 'Title Case'}</span>
+                  <span>{preset.typeface || 'Template font'}</span>
+                  <span>{upper ? 'ALL CAPS' : 'As spoken'}</span>
                 </div>
               </button>
             );

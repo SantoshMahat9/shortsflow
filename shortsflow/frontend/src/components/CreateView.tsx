@@ -72,7 +72,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [clipLength, setClipLength] = useState<ClipLengthPreset>('30-60s');
   const [captionTemplate, setCaptionTemplate] = useState<CaptionTemplateId>('hormozi');
   const [language, setLanguage] = useState('en');
-  const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('generate');
+  const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('replace');
   const [reframeMode, setReframeMode] = useState<ReframeLayout>('single');
 
   const [submitting, setSubmitting] = useState(false);
@@ -374,19 +374,18 @@ export const CreateView: React.FC<CreateViewProps> = ({
           </div>
 
           <div className="rounded-2xl bg-surface-container-low border border-outline-variant/25 p-4 space-y-2">
-            <span className="text-xs font-semibold text-on-surface-variant block">Captions already in the video?</span>
+            <span className="text-xs font-semibold text-on-surface-variant block">Captions</span>
             <select
               value={subtitleMode}
               onChange={(e) => setSubtitleMode(e.target.value as SubtitleMode)}
               className="w-full rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
             >
-              <option value="generate">No: add new captions</option>
-              <option value="replace">Yes: hide them and add new captions</option>
-              <option value="original">Yes: keep them, add no new captions</option>
+              <option value="replace">New captions (hide any already in the video)</option>
+              <option value="original">Keep the video's own captions, add none</option>
             </select>
             {subtitleMode === 'replace' && (
               <p className="text-[11px] text-outline">
-                ShortsFlow finds the burned-in caption strip in each clip and blurs it before adding new captions.
+                If the video already has captions, ShortsFlow blurs them first, so you never see two sets.
               </p>
             )}
           </div>

@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+import hashlib
 import html
 import json
 import logging
@@ -24,13 +25,15 @@ from app.models import AutopilotRun, Clip, Job, TranscriptCache, YouTubeToken
 from app.pipeline.captions import CAPTION_PRESETS, build_ass_subtitles
 from app.pipeline.orchestrator import (
     build_reframe_filter,
+    join_notes,
     load_brand_kit,
     plan_caption_mask,
     plan_layout,
     rerender_clip_with_template,
     run_job_pipeline,
 )
-from app.pipeline.render import output_dimensions, render_studio_clip
+from app.pipeline.render import output_dimensions, render_single_clip, render_studio_clip
+from app.pipeline.timeline import build_keep_ranges, remap_words, total_duration
 from app.schemas import (
     AutomationSettingsOut,
     AutomationSettingsUpdate,
@@ -40,6 +43,8 @@ from app.schemas import (
     ClipUpdate,
     CreateJobFromPathOrUrl,
     CustomClipRequest,
+    EditorPreviewRequest,
+    EditorPreviewResponse,
     JobOut,
     MomentSearchHit,
     MomentSearchRequest,
@@ -390,13 +395,14 @@ def save_clip_editor_state(
     clip = db.get(Clip, clip_id)
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
-    clip.editor_state = payload.editor_state
-    if payload.words is not None:
-        clip.words = payload.words
+    # Trims are relative to the clip and live in editor_state. start_sec/end_sec are positions in the
+    # source video: writing a relative trim there moved the clip to the start of the video.
+    state = dict(payload.editor_state)
     if payload.trim_start is not None:
-        clip.start_sec = max(0.0, float(payload.trim_start))
+        state["trim_start"] = payload.trim_start
     if payload.trim_end is not None:
-        clip.end_sec = max(clip.start_sec + 0.5, float(payload.trim_end))
+        state["trim_end"] = payload.trim_end
+    clip.editor_state = state
     if payload.hook_title is not None:
         clip.hook_title = payload.hook_title
     if payload.title is not None:
@@ -457,38 +463,55 @@ def export_studio_clip(
     reframe = payload.reframe_mode
     if reframe in ("split", "gaming") and payload.aspect_ratio != "9:16":
         reframe = "fit"
-    mask_band, _ = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, payload.subtitle_mode)
-    cam_rect, _ = plan_layout(src_video, clip.start_sec, clip.end_sec, reframe)
+    cuts = [(c.start, c.end) for c in payload.cuts]
+    keeps = build_keep_ranges(max(0.5, clip.end_sec - clip.start_sec), payload.trim_start, payload.trim_end, cuts)
+    if not keeps:
+        raise HTTPException(status_code=400, detail="Every part of this clip is cut. Restore at least one section before exporting.")
+    # The render starts at the first kept moment, so tracking and captions must use the same zero point.
+    used_start, used_end = clip.start_sec + keeps[0][0], clip.start_sec + keeps[-1][1]
+    # Look at the whole clip (a short trim has too little text), exactly like the preview does. Without
+    # new captions the source's own stay visible.
+    mask_band = None
+    if payload.burn_captions:
+        mask_band, _ = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, payload.subtitle_mode)
+    cam_rect, _ = plan_layout(src_video, used_start, used_end, reframe)
     crop_filter = build_reframe_filter(
-        src_video, job, clip.start_sec, clip.end_sec,
+        src_video, job, used_start, used_end,
         reframe_mode=reframe, manual_center_x=payload.manual_center_x, out_w=out_w, out_h=out_h,
         mask_band=mask_band, cam_rect=cam_rect,
     )
 
     if payload.words is not None:
-        # Studio sends edited words relative to the clip start; captions expect source-video time.
-        offset = clip.start_sec if payload.words_relative else 0.0
+        # Bring every word to clip-relative time (the Studio editor already sends it that way).
+        offset = 0.0 if payload.words_relative else -clip.start_sec
         words_to_use = [
             {**w, "word": str(w.get("word") or w.get("text") or ""),
              "start": float(w.get("start", 0.0)) + offset, "end": float(w.get("end", 0.0)) + offset}
             for w in payload.words
         ]
     else:
-        words_to_use = list(clip.words or [])
+        words_to_use = [
+            {**w, "start": float(w["start"]) - clip.start_sec, "end": float(w["end"]) - clip.start_sec}
+            for w in (clip.words or [])
+        ]
+    words_to_use = remap_words(words_to_use, keeps)
+    brand = load_brand_kit(db)
+    if payload.caption_style is not None:
+        brand = {**(brand or {}), **payload.caption_style.model_dump(exclude_unset=True)}
     ass_text = ""
     if payload.burn_captions:
         # Keep the subtitle canvas the same shape as the output (1080 wide) so text is never stretched.
         ass_text = build_ass_subtitles(
             words=words_to_use,
-            clip_start_sec=clip.start_sec,
-            clip_end_sec=clip.end_sec,
+            clip_start_sec=0.0,
+            clip_end_sec=total_duration(keeps),
             hook_title=clip.hook_title,
             template=payload.caption_preset,
             subtitle_mode=payload.subtitle_mode,
             include_hook_banner=False,
             play_res_x=1080,
             play_res_y=int(round(1080 * out_h / out_w)),
-            brand=load_brand_kit(db),
+            brand=brand,
         )
 
     out_name = f"{clip.id}_studio_{payload.resolution}_{payload.fps}fps.mp4"
@@ -516,6 +539,7 @@ def export_studio_clip(
         broll_items=payload.broll_items,
         sfx_markers=payload.sfx_markers,
         storage_root=settings.storage_root,
+        cuts=cuts,
     )
 
     clip.video_path = rel_mp4
@@ -533,6 +557,65 @@ def export_studio_clip(
         fps=payload.fps,
         duration=meta.get("duration", 0.0),
         size_bytes=meta.get("size", abs_mp4.stat().st_size),
+    )
+
+
+@app.post("/api/clips/{clip_id}/editor-preview", response_model=EditorPreviewResponse)
+def render_editor_preview(
+    clip_id: str,
+    payload: EditorPreviewRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> EditorPreviewResponse:
+    """Small, uncut, caption-free render of the clip for the editor, which draws captions and cuts itself."""
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    job = db.get(Job, clip.job_id)
+    if not job or not job.video_path:
+        raise HTTPException(status_code=404, detail="Job or source video not found")
+    src_video = settings.resolve_path(job.video_path)
+    if not src_video.exists():
+        raise HTTPException(status_code=404, detail="Source video is no longer on disk")
+
+    reframe = payload.reframe_mode
+    if reframe in ("split", "gaming") and payload.aspect_ratio != "9:16":
+        reframe = "fit"
+    center = round(payload.manual_center_x, 2) if reframe == "manual" else 0.5
+    out_w, out_h = {"9:16": (540, 960), "1:1": (540, 540), "16:9": (960, 540)}[payload.aspect_ratio]
+    key = hashlib.sha1(
+        f"v2|{clip.start_sec}|{clip.end_sec}|{payload.aspect_ratio}|{reframe}|{center}|"
+        f"{payload.subtitle_mode == 'original'}".encode()
+    ).hexdigest()[:10]
+    rel_mp4 = f"clips/{job.id}/{clip.id}_preview_{key}.mp4"
+    abs_mp4 = settings.storage_root / rel_mp4
+    note: str | None = None
+    if not abs_mp4.exists():
+        mask_band, caption_note = plan_caption_mask(src_video, clip.start_sec, clip.end_sec, payload.subtitle_mode)
+        cam_rect, layout_note = plan_layout(src_video, clip.start_sec, clip.end_sec, reframe)
+        note = join_notes(layout_note, caption_note)
+        crop_filter = build_reframe_filter(
+            src_video, job, clip.start_sec, clip.end_sec,
+            reframe_mode=reframe, manual_center_x=center, out_w=out_w, out_h=out_h,
+            mask_band=mask_band, cam_rect=cam_rect,
+        )
+        # Render under a unique name, then move into place, so a half-written file is never served.
+        tmp = abs_mp4.with_name(f"{abs_mp4.stem}_{uuid.uuid4().hex[:6]}.tmp.mp4")
+        tmp_jpg = tmp.with_suffix(".jpg")
+        try:
+            render_single_clip(
+                source_video=src_video, start_sec=clip.start_sec, end_sec=clip.end_sec,
+                crop_filter=crop_filter, ass_content="", output_mp4=tmp, thumb_jpg=tmp_jpg,
+                work_dir=settings.storage_root / "work" / job.id, clip_id=clip.id,
+                out_w=out_w, out_h=out_h,
+            )
+            if not abs_mp4.exists():  # an identical request may have finished first
+                tmp.replace(abs_mp4)
+        finally:
+            tmp.unlink(missing_ok=True)
+            tmp_jpg.unlink(missing_ok=True)
+    return EditorPreviewResponse(
+        video_url=f"/api/media/{rel_mp4}", duration=round(clip.end_sec - clip.start_sec, 3), note=note,
     )
 
 
@@ -775,6 +858,9 @@ def schedule_or_publish_clip(
                 upload_short_to_youtube(db, settings, clip, publish_at=target_dt)
             except Exception as exc:
                 clip.publish_error = str(exc)
+        else:
+            # publish_due_clips uploads it once YouTube is connected; until then nothing will be posted.
+            clip.publish_error = "YouTube is not connected, so this will not be posted until you connect it in YouTube Schedule."
         db.commit()
 
     db.refresh(clip)

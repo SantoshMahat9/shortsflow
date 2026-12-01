@@ -68,5 +68,13 @@ def detect_silence_intervals(
             except ValueError:
                 pass
 
+    # Silence running to the very end may have no silence_end line.
+    if current_start is not None and duration and duration > current_start:
+        intervals.append({
+            "start": round(current_start, 2),
+            "end": round(duration, 2),
+            "duration": round(duration - current_start, 2),
+        })
+
     total_dur = sum(i["duration"] for i in intervals)
     return intervals, round(total_dur, 2)

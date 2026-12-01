@@ -17,7 +17,7 @@ const LABELS: Record<NavTab, string> = {
   create: 'Fast Clip Pipeline',
   library: 'Projects Library',
   results: 'Clip Studio',
-  inspector: 'Timeline Inspector & Studio',
+  inspector: 'Clip Editor',
   brandkit: 'Brand Kit Studio',
   calendar: 'YouTube Schedule',
   autopilot: 'Folder Autopilot',
@@ -82,8 +82,8 @@ export const Header: React.FC<HeaderProps> = ({
             Export
           </button>
         )}
-        <div className="flex items-center gap-1 lg:hidden">
-          {(['create', 'results', 'inspector', 'brandkit', 'calendar'] as const).map((t) => (
+        <div className="flex items-center gap-1 overflow-x-auto lg:hidden">
+          {(['create', 'results', 'inspector', 'library', 'brandkit', 'calendar', 'autopilot'] as const).map((t) => (
             <button
               key={t}
               type="button"

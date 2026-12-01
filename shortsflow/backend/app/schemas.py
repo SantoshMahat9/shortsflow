@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field, field_validator
 
 CaptionTemplateId = Literal["hormozi", "karaoke", "beast", "box", "clean"]
 ClipLengthPreset = Literal["<30s", "30-60s", "60-90s", "auto"]
+# 'generate' and 'replace' both hide captions already in the video; 'original' keeps them and adds none.
 SubtitleMode = Literal["generate", "replace", "original"]
 JobLayout = Literal["single", "gaming", "split", "fit"]
 
@@ -144,10 +145,10 @@ class ClipOut(BaseModel):
 
 
 class SaveEditorStateRequest(BaseModel):
+    """Editor edits. Trims are seconds from the clip start and never move the clip in the source video."""
     editor_state: dict
-    words: list[dict] | None = None
-    trim_start: float | None = None
-    trim_end: float | None = None
+    trim_start: float | None = Field(default=None, ge=0.0)
+    trim_end: float | None = Field(default=None, gt=0.0)
     hook_title: str | None = None
     title: str | None = None
 
@@ -163,12 +164,40 @@ class SilenceDetectResponse(BaseModel):
     total_silence_sec: float
 
 
+class TimelineCut(BaseModel):
+    """A section removed from the clip, in seconds from the clip start."""
+    start: float = Field(..., ge=0.0)
+    end: float = Field(..., gt=0.0)
+
+
+class CaptionStyle(BaseModel):
+    """Per-clip caption overrides from the editor: unset = Brand Kit, null = the template's own look."""
+    primaryAccent: HighlightColorId | None = None
+    defaultTextCase: Literal["uppercase", "title"] | None = None
+    defaultTypeface: str | None = Field(default=None, max_length=60)
+
+
+class EditorPreviewRequest(BaseModel):
+    aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
+    reframe_mode: Literal["auto-follow", "split", "fit", "gaming", "manual"] = "auto-follow"
+    manual_center_x: float = Field(default=0.5, ge=0.0, le=1.0)
+    subtitle_mode: SubtitleMode = "replace"
+
+
+class EditorPreviewResponse(BaseModel):
+    video_url: str
+    duration: float
+    note: str | None = None
+
+
 class StudioExportRequest(BaseModel):
     resolution: Literal["1080p", "4K"] = "1080p"
     fps: int = 30
     aspect_ratio: Literal["9:16", "1:1", "16:9"] = "9:16"
     trim_start: float | None = None
     trim_end: float | None = None
+    cuts: list[TimelineCut] = Field(default_factory=list, max_length=300)
+    caption_style: CaptionStyle | None = None
     reframe_mode: str = "auto-follow"  # auto-follow | split | fit | gaming | manual
     manual_center_x: float = Field(default=0.5, ge=0.0, le=1.0)
     caption_preset: CaptionTemplateId = "hormozi"

@@ -1,34 +1,37 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
   Crop,
   Heart,
+  Loader2,
   Maximize2,
   MessageCircle,
   Minimize2,
-  Music2,
   Pause,
   Play,
   Repeat,
   Share2,
   SkipBack,
   SkipForward,
-  UserCheck,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import {
-  AspectRatioMode,
-  BrandKitConfig,
-  ClipData,
-  HighlightColor,
-  HudMode,
-  TranscriptWord,
-} from '../../types/studio';
+import { AspectRatioMode, BrandKitConfig, ClipData, HighlightColor, HudMode } from '../../types/studio';
+import { API_BASE } from '../../api';
+import { TEMPLATE_LOOK } from '../../data/captionPresets';
 import { formatTimecode } from '../../utils/audioSynth';
+import { captionGroups, editedDuration, isKept, KeepRange, mapTime } from '../../utils/timeline';
+
+export type PreviewState =
+  | { status: 'loading' }
+  | { status: 'ready'; url: string; note: string | null }
+  | { status: 'error'; message: string };
 
 interface VideoPlayerPanelProps {
   clip: ClipData;
+  keeps: KeepRange[];
+  preview: PreviewState;
+  videoRef: React.RefObject<HTMLVideoElement | null>;
   playhead: number;
   isPlaying: boolean;
   isLooping: boolean;
@@ -43,23 +46,20 @@ interface VideoPlayerPanelProps {
   onChangeHudMode: (mode: HudMode) => void;
 }
 
-const CAPTION_HIGHLIGHT_TEXT: Record<HighlightColor, string> = {
-  yellow: 'text-yellow-300 drop-shadow-[0_2px_12px_rgba(250,204,21,0.65)]',
-  emerald: 'text-[#4edea3] drop-shadow-[0_2px_12px_rgba(78,222,163,0.65)]',
-  violet: 'text-[#d2bbff] drop-shadow-[0_2px_12px_rgba(210,187,255,0.65)]',
-  cyan: 'text-cyan-300 drop-shadow-[0_2px_12px_rgba(34,211,238,0.65)]',
-  pink: 'text-pink-400 drop-shadow-[0_2px_12px_rgba(244,114,182,0.65)]',
-};
-
-const FONT_FAMILY_CLASS: Record<string, string> = {
-  'Plus Jakarta Sans': 'font-[var(--font-display)] font-extrabold',
-  'Montserrat Black': 'font-[var(--font-display)] font-black tracking-tighter',
-  'Beast Bold': 'font-[var(--font-display)] font-black tracking-wide',
-  'Futura Heavy': 'font-[var(--font-sans)] font-extrabold tracking-tight',
+/** Same colours as BRAND_ACCENT_ASS in the backend. */
+const HIGHLIGHT_HEX: Record<HighlightColor, string> = {
+  yellow: '#FACC15',
+  emerald: '#4EDEA3',
+  violet: '#D2BBFF',
+  cyan: '#22D3EE',
+  pink: '#EC4899',
 };
 
 export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
   clip,
+  keeps,
+  preview,
+  videoRef,
   playhead,
   isPlaying,
   isLooping,
@@ -74,92 +74,30 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
   onChangeHudMode,
 }) => {
   const [isFullscreenModal, setIsFullscreenModal] = useState(false);
-  const [manualCropPos, setManualCropPos] = useState({ x: 24, y: 18 });
-  const frameRef = useRef<HTMLDivElement>(null);
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const draggingCrop = useRef(false);
-
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (isPlaying) {
-      if (v.paused) v.play().catch(() => {});
-    } else {
-      if (!v.paused) v.pause();
-    }
-  }, [isPlaying]);
-
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     v.volume = volume;
     v.playbackRate = playbackSpeed;
-    v.loop = isLooping;
-  }, [volume, playbackSpeed, isLooping]);
+  }, [volume, playbackSpeed, preview, isFullscreenModal, videoRef]);
 
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    if (Math.abs(v.currentTime - playhead) > 0.35) {
-      v.currentTime = playhead;
-    }
-  }, [playhead]);
+  // Draw the captions exactly as the export will: same grouping, case, font and colours.
+  const groups = useMemo(() => captionGroups(clip, keeps), [clip, keeps]);
+  const outTime = mapTime(playhead, keeps);
+  const inCut = !isKept(playhead, keeps);
+  const group = inCut || clip.subtitleMode === 'original'
+    ? undefined
+    : groups.find((g) => outTime >= g[0].start && outTime <= g[g.length - 1].end);
+  const activeIdx = group ? group.reduce((idx, w, i) => (outTime >= w.start ? i : idx), 0) : -1;
+  const look = TEMPLATE_LOOK[clip.template];
+  const upper = clip.textCase ? clip.textCase === 'uppercase' : look.uppercase;
+  const accent = clip.keywordHighlight ? HIGHLIGHT_HEX[clip.keywordHighlight] : look.color;
 
-  const allWords = useMemo(
-    () => clip.segments.flatMap((s) => s.words),
-    [clip.segments]
-  );
-
-  // Determine the 3-word caption window around current playhead
-  const captionPhrase = useMemo(() => {
-    if (allWords.length === 0) return { words: [] as TranscriptWord[], activeId: '' };
-    let activeIdx = allWords.findIndex((w) => playhead >= w.start && playhead <= w.end);
-    if (activeIdx === -1) {
-      activeIdx = allWords.findIndex((w) => w.start > playhead);
-      if (activeIdx === -1) activeIdx = allWords.length - 1;
-      else if (activeIdx > 0) activeIdx -= 1;
-    }
-    const windowStart = Math.max(0, Math.floor(activeIdx / 3) * 3);
-    const windowWords = allWords.slice(windowStart, windowStart + 3);
-    return {
-      words: windowWords,
-      activeId: allWords[activeIdx]?.id ?? '',
-    };
-  }, [allWords, playhead]);
-
-  const activeBroll = useMemo(
-    () =>
-      clip.brollItems.find(
-        (b) => playhead >= b.start && playhead <= b.start + b.duration
-      ) || null,
-    [clip.brollItems, playhead]
-  );
-
-  const activeEmoji = useMemo(() => {
-    if (!clip.autoInsertEmojis) return null;
-    const withEmoji = captionPhrase.words.find((w) => w.emoji);
-    return withEmoji?.emoji ?? null;
-  }, [clip.autoInsertEmojis, captionPhrase]);
-
-  // Subtle dynamic speaker coordinates during playback
-  const speakerCoords = useMemo(() => {
-    if (clip.reframeMode === 'manual') {
-      return {
-        x: Math.round(manualCropPos.x * 17.5),
-        y: Math.round(manualCropPos.y * 12),
-      };
-    }
-    const offset = isPlaying ? Math.round(Math.sin(playhead * 2.5) * 6) : 0;
-    return { x: 420 + offset, y: 218 + Math.round(offset * 0.5) };
-  }, [clip.reframeMode, manualCropPos, isPlaying, playhead]);
-
-  const handleCropPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!draggingCrop.current || !frameRef.current || clip.reframeMode !== 'manual') return;
-    const rect = frameRef.current.getBoundingClientRect();
-    const xPct = Math.min(46, Math.max(2, ((e.clientX - rect.left) / rect.width) * 100 - 26));
-    const yPct = Math.min(62, Math.max(4, ((e.clientY - rect.top) / rect.height) * 100 - 13));
-    setManualCropPos({ x: xPct, y: yPct });
-  };
+  const activeBroll =
+    clip.brollItems.find((b) => playhead >= b.start && playhead < b.start + b.duration) || null;
+  const brollUrl = activeBroll
+    ? activeBroll.imageUrl.startsWith('/') ? `${API_BASE}${activeBroll.imageUrl}` : activeBroll.imageUrl
+    : '';
 
   const aspectFrameClass: Record<AspectRatioMode, string> = {
     '9:16': 'w-[300px] sm:w-[310px] h-[540px] sm:h-[550px] rounded-[2.5rem]',
@@ -170,153 +108,92 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
   const renderViewport = (expanded = false) => (
     <div
       className={`relative bg-black p-2.5 shadow-[0_20px_60px_-15px_rgba(0,0,0,0.9),0_0_24px_rgba(124,58,237,0.16)] flex flex-col justify-between overflow-hidden transition-all duration-200 ${
-        expanded ? 'w-[360px] h-[640px] rounded-[2.5rem]' : aspectFrameClass[clip.aspectRatio]
+        expanded && clip.aspectRatio === '9:16' ? 'w-[360px] h-[640px] rounded-[2.5rem]' : aspectFrameClass[clip.aspectRatio]
       }`}
     >
       <div
-        ref={frameRef}
-        onPointerMove={handleCropPointerMove}
-        onPointerUp={() => {
-          draggingCrop.current = false;
-        }}
-        onPointerLeave={() => {
-          draggingCrop.current = false;
-        }}
         className={`relative w-full h-full overflow-hidden bg-[#0e0e10] flex items-center justify-center ${
-          clip.aspectRatio === '9:16' || expanded ? 'rounded-[2rem]' : 'rounded-xl'
+          clip.aspectRatio === '9:16' ? 'rounded-[2rem]' : 'rounded-xl'
         }`}
       >
-        {/* Video Frame Layer */}
-        {activeBroll ? (
-          <div className="relative w-full h-full">
-            <img
-              src={activeBroll.imageUrl}
-              alt={activeBroll.label}
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover scale-105 transition-transform duration-700"
-            />
-            <div className="absolute top-3 left-3 px-2 py-1 rounded bg-[#0e0e10]/85 backdrop-blur text-[10px] font-mono text-amber-300">
-              B-ROLL · {activeBroll.label}
-            </div>
-          </div>
-        ) : clip.videoUrl ? (
+        {/* The video stays mounted under B-roll so its sound keeps playing. */}
+        {preview.status === 'ready' ? (
           <video
             ref={videoRef}
-            src={clip.videoUrl}
-            poster={clip.thumbnailUrl || clip.speakerImage}
+            src={preview.url}
+            poster={clip.thumbnailUrl || undefined}
             playsInline
             preload="auto"
             muted={volume === 0}
+            onLoadedMetadata={(e) => {
+              // Also runs when the player moves in or out of the large preview.
+              e.currentTarget.currentTime = playhead;
+              e.currentTarget.volume = volume;
+              e.currentTarget.playbackRate = playbackSpeed;
+              if (isPlaying) e.currentTarget.play().catch(() => {});
+            }}
             className="w-full h-full object-cover"
           />
-        ) : clip.reframeMode === 'split' ? (
-          <div className="w-full h-full grid grid-rows-2 gap-0.5 bg-black">
-            <img
-              src={clip.speakerImage}
-              alt="Primary podcast host"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-top"
-            />
-            <img
-              src={clip.secondarySpeakerImage}
-              alt="Podcast co-host"
-              referrerPolicy="no-referrer"
-              className="w-full h-full object-cover object-top"
-            />
-          </div>
         ) : (
-          <img
-            src={clip.speakerImage}
-            alt="Speaker preview"
-            referrerPolicy="no-referrer"
-            className={`w-full h-full object-cover transition-transform duration-300 ${
-              isPlaying ? 'scale-[1.03]' : 'scale-100'
-            }`}
-          />
+          <div className="flex flex-col items-center gap-2 p-4 text-center text-[12px] text-[#ccc3d8]">
+            {preview.status === 'loading' ? (
+              <>
+                <Loader2 className="w-6 h-6 animate-spin text-[#d2bbff]" />
+                Preparing the preview. A new layout takes a little while the first time.
+              </>
+            ) : (
+              <span className="text-[#ffb4ab]">Preview failed: {preview.message}</span>
+            )}
+          </div>
         )}
 
+        {activeBroll &&
+          (/\.(mp4|mov|webm)$/i.test(brollUrl) ? (
+            <video key={activeBroll.id} src={brollUrl} autoPlay muted playsInline className="absolute inset-0 w-full h-full object-cover" />
+          ) : (
+            <img src={brollUrl} alt={activeBroll.label} className="absolute inset-0 w-full h-full object-cover" />
+          ))}
+
         {/* Watermark if enabled in Brand Kit */}
-        {brandKit.watermarkEnabled && clip.hudMode !== 'clean' && (
+        {brandKit.watermarkEnabled && brandKit.watermarkText && (
           <div className="absolute top-3 right-3 px-2 py-0.5 rounded bg-black/55 backdrop-blur-sm text-[10px] font-mono text-[#e5e1e4]/85 pointer-events-none">
             {brandKit.watermarkText}
           </div>
         )}
 
-        {/* AI Auto-Reframing Facial Tracking Bounding Box */}
-        {!activeBroll && clip.hudMode !== 'clean' && clip.reframeMode !== 'split' && (
+        {group && (
           <div
-            onPointerDown={() => {
-              if (clip.reframeMode === 'manual') draggingCrop.current = true;
-            }}
-            style={
-              clip.reframeMode === 'manual'
-                ? { top: `${manualCropPos.y}%`, left: `${manualCropPos.x}%` }
-                : { top: '18%', left: '24%' }
-            }
-            className={`absolute w-[52%] h-[27%] rounded-lg flex flex-col justify-between p-1.5 bg-[#d2bbff]/10 ring-1 ring-[#d2bbff]/50 shadow-[0_0_12px_rgba(124,58,237,0.3)] transition-all ${
-              clip.reframeMode === 'manual' ? 'cursor-grab active:cursor-grabbing' : 'pointer-events-none'
+            className={`absolute inset-x-3 text-center pointer-events-none ${
+              clip.aspectRatio === '9:16' ? 'bottom-[19%]' : 'bottom-6'
             }`}
           >
-            <div className="flex items-center justify-between gap-1">
-              <span className="px-1.5 py-0.5 rounded bg-[#0e0e10]/90 backdrop-blur-md text-[#d2bbff] font-mono text-[8px] flex items-center gap-1 whitespace-nowrap">
-                <UserCheck className="w-2.5 h-2.5 text-[#4edea3]" />
-                <span>
-                  {clip.reframeMode === 'manual' ? 'Manual Crop' : 'Active Speaker · 99.4%'}
-                </span>
-              </span>
-              <span className="w-1.5 h-1.5 rounded-full bg-[#4edea3] shrink-0" />
-            </div>
-            <div className="flex justify-between items-end">
-              <span className="text-[#d2bbff] font-mono text-[7px] bg-[#0e0e10]/75 px-1 rounded tabular-nums">
-                X: {speakerCoords.x} | Y: {speakerCoords.y}
-              </span>
-              <span className="text-[#d2bbff] font-mono text-[7px] bg-[#0e0e10]/75 px-1 rounded">
-                {clip.reframeMode === 'manual' ? 'Drag' : 'Lock: Center'}
-              </span>
-            </div>
+            <span
+              className="inline-block px-2 py-0.5 text-[19px] leading-tight font-black"
+              style={{
+                fontFamily: `"${clip.typeface || 'DejaVu Sans'}", Arial, sans-serif`,
+                backgroundColor: look.box ? '#7C3AED' : undefined,
+                textShadow: look.box ? undefined : '0 0 3px #000, 0 0 3px #000, 0 2px 4px #000',
+              }}
+            >
+              {group.map((w, i) => (
+                <React.Fragment key={w.id}>
+                  {i > 0 && ' '}
+                  <span
+                    style={{
+                      color: w.highlight ? HIGHLIGHT_HEX[w.highlight] : i === activeIdx ? accent : '#fff',
+                      fontSize: i === activeIdx ? '1.1em' : undefined,
+                    }}
+                  >
+                    {upper ? w.text.toUpperCase() : w.text}
+                  </span>
+                </React.Fragment>
+              ))}
+            </span>
           </div>
         )}
-
-        {/* Dynamic On-Screen Animated Captions - only render as overlay preview if video is NOT yet rendered */}
-        {!clip.videoUrl && captionPhrase.words.length > 0 && (
-          <div
-            className={`absolute inset-x-3 flex flex-col items-center text-center pointer-events-none ${
-              clip.aspectRatio === '16:9' ? 'bottom-6' : 'bottom-[24%]'
-            }`}
-          >
-            <div className="bg-[#0e0e10]/85 backdrop-blur-md px-3 py-1.5 rounded-xl flex flex-wrap items-center justify-center gap-1.5 shadow-2xl">
-              {captionPhrase.words.map((w) => {
-                const isWordActive = w.id === captionPhrase.activeId;
-                const effectiveHighlight = w.highlight || (isWordActive ? clip.keywordHighlight : null);
-                const formattedText =
-                  clip.textCase === 'uppercase' ? w.text.toUpperCase() : w.text;
-
-                return (
-                  <span
-                    key={w.id}
-                    className={`${
-                      FONT_FAMILY_CLASS[clip.typeface] || FONT_FAMILY_CLASS['Plus Jakarta Sans']
-                    } ${
-                      isWordActive ? 'text-[21px] scale-105' : 'text-[18px]'
-                    } leading-tight transition-transform ${
-                      effectiveHighlight && isWordActive
-                        ? CAPTION_HIGHLIGHT_TEXT[effectiveHighlight]
-                        : effectiveHighlight
-                        ? CAPTION_HIGHLIGHT_TEXT[effectiveHighlight]
-                        : 'text-[#e5e1e4] drop-shadow-md'
-                    }`}
-                  >
-                    {formattedText}
-                  </span>
-                );
-              })}
-            </div>
-
-            {activeEmoji && (
-              <div className="text-[24px] mt-1 drop-shadow-lg" aria-hidden="true">
-                {activeEmoji}
-              </div>
-            )}
+        {inCut && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/60 text-[12px] text-[#ffb4ab] pointer-events-none">
+            This part is cut
           </div>
         )}
 
@@ -328,17 +205,11 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
                 <div className="w-8 h-8 rounded-full bg-[#353437]/85 flex items-center justify-center text-[#e5e1e4]">
                   <Heart className="w-4 h-4" />
                 </div>
-                <span className="font-mono text-[9px] text-[#e5e1e4] font-bold tabular-nums">
-                  142K
-                </span>
               </div>
               <div className="flex flex-col items-center gap-0.5">
                 <div className="w-8 h-8 rounded-full bg-[#353437]/85 flex items-center justify-center text-[#e5e1e4]">
                   <MessageCircle className="w-4 h-4" />
                 </div>
-                <span className="font-mono text-[9px] text-[#e5e1e4] font-bold tabular-nums">
-                  3.8K
-                </span>
               </div>
               {clip.hudMode === 'tiktok' && (
                 <div className="w-8 h-8 rounded-full bg-[#353437]/85 flex items-center justify-center text-[#e5e1e4]">
@@ -356,11 +227,7 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
                   {brandKit.watermarkText}
                 </div>
                 <div className="text-[10px] text-white/80 line-clamp-1 mt-0.5">
-                  {clip.title} #aihardware #compute
-                </div>
-                <div className="flex items-center gap-1 text-[9px] text-white/75 mt-1">
-                  <Music2 className="w-2.5 h-2.5" />
-                  <span>Original Audio · Future Built</span>
+                  {clip.title}
                 </div>
               </div>
             ) : (
@@ -427,9 +294,6 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#201f22] text-[#4edea3] font-mono text-[11px] tabular-nums">
-            <span>60 FPS</span>
-          </div>
           <button
             type="button"
             onClick={() => setIsFullscreenModal(true)}
@@ -443,8 +307,11 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
 
       {/* Main Preview Frame */}
       <div className="my-auto flex items-center justify-center w-full py-2">
-        {renderViewport(false)}
+        {!isFullscreenModal && renderViewport(false)}
       </div>
+      {preview.status === 'ready' && preview.note && (
+        <p className="text-[11px] text-[#ccc3d8]">{preview.note}</p>
+      )}
 
       {/* Playback Controller Dock */}
       <div className="w-full bg-[#0e0e10] rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 mt-2 ring-1 ring-[#4a4455]/25">
@@ -462,8 +329,9 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
           <button
             type="button"
             onClick={onTogglePlay}
+            disabled={preview.status !== 'ready'}
             aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-            className="w-9 h-9 rounded-lg bg-[#d2bbff] text-[#3f008e] flex items-center justify-center hover:scale-105 active:scale-95 transition-all shadow-[0_0_12px_rgba(210,187,255,0.4)]"
+            className="disabled:opacity-40 w-9 h-9 rounded-lg bg-[#d2bbff] text-[#3f008e] flex items-center justify-center hover:scale-105 active:scale-95 transition-all shadow-[0_0_12px_rgba(210,187,255,0.4)]"
           >
             {isPlaying ? (
               <Pause className="w-4 h-4 fill-current" />
@@ -485,9 +353,9 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
 
         {/* Timecode Counter */}
         <div className="flex items-center gap-1.5 font-mono text-[13px] tabular-nums">
-          <span className="text-[#d2bbff] font-bold">{formatTimecode(playhead)}</span>
+          <span className="text-[#d2bbff] font-bold">{formatTimecode(outTime)}</span>
           <span className="text-[#958da1]">/</span>
-          <span className="text-[#ccc3d8]">{formatTimecode(clip.duration)}</span>
+          <span className="text-[#ccc3d8]">{formatTimecode(editedDuration(keeps))}</span>
         </div>
 
         {/* Utilities */}
@@ -566,7 +434,7 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
               {isPlaying ? 'Pause' : 'Play'}
             </button>
             <span className="font-mono text-[13px] text-[#ccc3d8] tabular-nums">
-              {formatTimecode(playhead)} / {formatTimecode(clip.duration)}
+              {formatTimecode(outTime)} / {formatTimecode(editedDuration(keeps))}
             </span>
           </div>
         </div>

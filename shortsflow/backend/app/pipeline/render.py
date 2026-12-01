@@ -7,7 +7,8 @@ import os
 from pathlib import Path
 import subprocess
 
-from app.pipeline.audio import resolve_ffmpeg_binaries
+from app.pipeline.audio import probe_video, resolve_ffmpeg_binaries
+from app.pipeline.timeline import Range, build_keep_ranges, is_kept, map_time, total_duration
 from app.services.sfx import generate_sfx_wav
 
 logger = logging.getLogger(__name__)
@@ -216,10 +217,13 @@ def render_studio_clip(
     broll_items: list[dict] | None = None,
     sfx_markers: list[dict] | None = None,
     storage_root: Path | None = None,
+    cuts: list[Range] | None = None,
 ) -> tuple[Path, Path | None, dict]:
     """
     Complete Timeline Studio export engine:
-    1) Resolves trim range [trim_start, trim_end] relative to clip.
+    1) Resolves trim range [trim_start, trim_end] and removes `cuts` (both relative to the clip).
+       crop_filter times start at the first kept moment; ass_content is already on the edited timeline.
+       B-roll and SFX times are clip-relative and are moved onto the edited timeline here.
     2) Scales to true 1080p or true 4K:
        - 9:16 -> 1080x1920 (1080p) or 2160x3840 (4K)
        - 1:1  -> 1080x1080 (1080p) or 2160x2160 (4K)
@@ -239,23 +243,25 @@ def render_studio_clip(
 
     # 2. Timing
     clip_dur = max(0.5, clip_end_sec - clip_start_sec)
-    rel_trim_start = max(0.0, float(trim_start or 0.0))
-    rel_trim_end = min(clip_dur, float(trim_end or clip_dur))
-    if rel_trim_end <= rel_trim_start:
-        rel_trim_end = clip_dur
-
-    actual_start = clip_start_sec + rel_trim_start
-    actual_dur = max(0.5, rel_trim_end - rel_trim_start)
+    keeps = build_keep_ranges(clip_dur, trim_start, trim_end, cuts)
+    if not keeps:
+        raise ValueError("Every part of this clip is cut. Restore at least one section before exporting.")
+    first = keeps[0][0]
+    actual_start = clip_start_sec + first
+    actual_dur = total_duration(keeps)
 
     # 3. Inputs & Filters
-    inputs: list[str] = ["-ss", f"{actual_start:.3f}", "-i", str(source_video)]
+    inputs: list[str] = [
+        "-ss", f"{actual_start:.3f}", "-t", f"{keeps[-1][1] - first:.3f}", "-i", str(source_video),
+    ]
     input_index = 1
 
     # Prepare SFX WAV files
     valid_sfx: list[dict] = []
     for sfx in (sfx_markers or []):
-        st = float(sfx.get("time", 0.0)) - rel_trim_start
-        if 0.0 <= st < actual_dur:
+        sfx_time = float(sfx.get("time", 0.0))
+        if is_kept(sfx_time, keeps):
+            st = map_time(sfx_time, keeps)
             s_type = sfx.get("type", "whoosh")
             wav_path = work_dir / f"sfx_{s_type}_{st:.2f}.wav"
             generate_sfx_wav(s_type, wav_path)
@@ -267,17 +273,18 @@ def render_studio_clip(
     valid_broll: list[dict] = []
     for br in (broll_items or []):
         br_url = br.get("imageUrl") or ""
-        br_start = float(br.get("start", 0.0)) - rel_trim_start
-        br_dur = float(br.get("duration", 2.0))
-        if br_url and (br_start + br_dur) > 0 and br_start < actual_dur:
+        raw_start = float(br.get("start", 0.0))
+        br_start = map_time(raw_start, keeps)
+        br_end = map_time(raw_start + float(br.get("duration", 2.0)), keeps)
+        if br_url and br_end - br_start > 0.05:
             # Check local file or storage path
             cand = _resolve_broll_path(br_url, storage_root)
             if cand is not None:
                 inputs.extend(["-i", str(cand)])
                 valid_broll.append({
                     "input_idx": input_index,
-                    "start": max(0.0, br_start),
-                    "end": min(actual_dur, br_start + br_dur),
+                    "start": br_start,
+                    "end": br_end,
                 })
                 input_index += 1
 
@@ -291,12 +298,40 @@ def render_studio_clip(
     cur_v = "[base_v]"
     filter_complex_parts.append(f"[0:v]{base_vf}{cur_v}")
 
+    # Cuts: trim every kept range out of video and audio together, then join them. Reframing runs first
+    # so face-tracking keyframes keep their original times. 10ms audio fades avoid clicks at the joins.
+    cut_audio: str | None = None
+    if len(keeps) > 1:
+        n = len(keeps)
+        has_audio = probe_video(source_video).has_audio
+        filter_complex_parts.append(f"{cur_v}split={n}" + "".join(f"[kv{i}]" for i in range(n)))
+        if has_audio:
+            filter_complex_parts.append(f"[0:a]asplit={n}" + "".join(f"[ka{i}]" for i in range(n)))
+        joined = ""
+        for i, (a, b) in enumerate(keeps):
+            s, e = a - first, b - first
+            filter_complex_parts.append(f"[kv{i}]trim=start={s:.3f}:end={e:.3f},setpts=PTS-STARTPTS[cv{i}]")
+            joined += f"[cv{i}]"
+            if has_audio:
+                filter_complex_parts.append(
+                    f"[ka{i}]atrim=start={s:.3f}:end={e:.3f},asetpts=PTS-STARTPTS,"
+                    f"afade=t=in:d=0.01,afade=t=out:st={max(0.0, e - s - 0.01):.3f}:d=0.01[ca{i}]"
+                )
+                joined += f"[ca{i}]"
+        if has_audio:
+            cut_audio = "[cut_a]"
+        filter_complex_parts.append(
+            f"{joined}concat=n={n}:v=1:a={1 if has_audio else 0}[cut_v]{cut_audio or ''}"
+        )
+        cur_v = "[cut_v]"
+
     # B-roll overlays
     for idx, br_info in enumerate(valid_broll):
         in_idx = br_info["input_idx"]
         scaled_br = f"[br_scaled_{idx}]"
         filter_complex_parts.append(
-            f"[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h}{scaled_br}"
+            f"[{in_idx}:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
+            f"setpts=PTS-STARTPTS+{br_info['start']:.3f}/TB{scaled_br}"  # video B-roll plays from its first frame
         )
         next_v = f"[v_broll_{idx}]"
         st = br_info["start"]
@@ -317,7 +352,7 @@ def render_studio_clip(
 
     # Audio Pipeline: mix SFX. Without SFX the source audio is mapped as a plain stream ("0:a?",
     # optional so silent sources still export); "[0:a]" is only valid as a filtergraph input label.
-    cur_a = "0:a?"
+    cur_a = cut_audio or "0:a?"
     if valid_sfx:
         sfx_audios = []
         for s_info in valid_sfx:
@@ -327,7 +362,7 @@ def render_studio_clip(
             filter_complex_parts.append(f"[{in_idx}:a]adelay={del_ms}|{del_ms}{del_tag}")
             sfx_audios.append(del_tag)
 
-        all_a_inputs = f"[0:a]{''.join(sfx_audios)}"
+        all_a_inputs = f"{cut_audio or '[0:a]'}{''.join(sfx_audios)}"
         total_a = 1 + len(valid_sfx)
         cur_a = "[mixed_a]"
         filter_complex_parts.append(

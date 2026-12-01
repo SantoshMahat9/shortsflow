@@ -16,6 +16,7 @@ import {
   Sparkles,
   Trash2,
   X,
+  Scissors,
 } from 'lucide-react';
 import {
   API_BASE,
@@ -37,7 +38,7 @@ interface ResultsViewProps {
   jobId: string;
   onJobLoaded?: (job: JobRecord) => void;
   onOpenSchedule?: () => void;
-  onOpenInspector?: (clip: ClipRecord) => void;
+  onOpenInspector?: (clip: ClipRecord, jobClips: ClipRecord[]) => void;
 }
 
 const STAGE_STEPS = [
@@ -64,6 +65,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   const [job, setJob] = useState<JobRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [retrying, setRetrying] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [streamKey, setStreamKey] = useState(0); // bump to reconnect live progress after a retry
   const [scheduleTarget, setScheduleTarget] = useState<ClipRecord | null>(null);
   const [scheduleTime, setScheduleTime] = useState(() => {
     return toLocalInputValue(new Date(Date.now() + 3600 * 1000));
@@ -120,7 +123,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
     try {
       const data = await getJob(jobId);
       setJob(data);
+      setLoadError(null);
       onJobLoaded?.(data);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Could not load this project');
     } finally {
       setLoading(false);
     }
@@ -204,14 +210,16 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       es.close();
       if (pollTimer !== undefined) window.clearInterval(pollTimer);
     };
-  }, [jobId]);
+  }, [jobId, streamKey]);
 
   const handleRetry = async () => {
     setRetrying(true);
     try {
       const updated = await retryJob(jobId);
       setJob(updated);
-      window.location.reload();
+      setStreamKey((k) => k + 1);
+    } catch (err: unknown) {
+      setLoadError(err instanceof Error ? err.message : 'Retry failed');
     } finally {
       setRetrying(false);
     }
@@ -234,6 +242,24 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
       setScheduleBusy(false);
     }
   };
+
+  if (!loading && !job) {
+    return (
+      <div className="rounded-2xl border border-red-500/30 bg-red-500/10 p-8 text-center text-sm text-red-200 space-y-3">
+        <p>{loadError || 'Could not load this project.'}</p>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            load();
+          }}
+          className="rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+        >
+          Try again
+        </button>
+      </div>
+    );
+  }
 
   if (loading || !job) {
     return (
@@ -320,6 +346,8 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             );
           })}
         </div>
+
+        {loadError && <div className="text-xs text-red-300">{loadError}</div>}
 
         {job.status === 'FAILED' && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/35 bg-red-500/10 p-3.5">
@@ -450,7 +478,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
               setScheduleErr(null);
               setScheduleTarget(c);
             }}
-            onOpenInspector={onOpenInspector}
+            onOpenInspector={onOpenInspector && ((c) => onOpenInspector(c, job.clips))}
           />
         ))}
 
@@ -584,7 +612,7 @@ const ClipCard: React.FC<{
   const [hashtagsText, setHashtagsText] = useState((clip.hashtags || []).join(' '));
   const [template, setTemplate] = useState<CaptionTemplateId>(clip.caption_template);
   const [layout, setLayout] = useState<ReframeLayout>(jobLayout);
-  const [captionMode, setCaptionMode] = useState<SubtitleMode>(jobSubtitleMode);
+  const [captionMode, setCaptionMode] = useState<SubtitleMode>(jobSubtitleMode === 'original' ? 'original' : 'replace');
   const [busy, setBusy] = useState(false);
   const [renderVer, setRenderVer] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -775,8 +803,7 @@ const ClipCard: React.FC<{
               title="What to do with captions already burned into the source video (next Re-render)"
               className="rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 text-xs text-on-surface"
             >
-              <option value="generate">New captions</option>
-              <option value="replace">Hide old + new</option>
+              <option value="replace">New captions</option>
               <option value="original">Keep original</option>
             </select>
             {dirty && (
@@ -801,6 +828,17 @@ const ClipCard: React.FC<{
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
+          )}
+          {onOpenInspector && (
+            <button
+              type="button"
+              disabled={busy || !isRendered}
+              onClick={() => onOpenInspector(clip)}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary-container py-2 text-xs font-semibold text-white hover:brightness-110 disabled:opacity-40 cursor-pointer"
+            >
+              <Scissors className="h-3.5 w-3.5" />
+              Edit clip
+            </button>
           )}
           <div className="grid grid-cols-2 gap-2">
             <a
@@ -870,6 +908,7 @@ const ClipCard: React.FC<{
                 ? `Scheduled: ${clip.scheduled_at ? new Date(clip.scheduled_at).toLocaleString() : ''}`
                 : 'Schedule / Upload to YouTube'}
           </button>
+          {clip.publish_error && <p className="text-[11px] text-amber-300">{clip.publish_error}</p>}
         </div>
       </div>
     </div>

@@ -4,7 +4,6 @@ import {
   ChevronUp,
   Edit2,
   Check,
-  Flame,
   Layers,
   Palette,
   Scissors,
@@ -12,7 +11,6 @@ import {
   Subtitles,
   Volume2,
   X,
-  Zap,
 } from 'lucide-react';
 import {
   ClipData,
@@ -21,14 +19,18 @@ import {
   TranscriptWord,
 } from '../../types/studio';
 import { formatTimecode } from '../../utils/audioSynth';
+import { isWordKept, KeepRange } from '../../utils/timeline';
 
 interface TranscriptPanelProps {
   clip: ClipData;
+  keeps: KeepRange[];
   playhead: number;
   searchQuery: string;
   onSearchChange: (q: string) => void;
-  selectedWordId: string | null;
-  onSelectWord: (word: TranscriptWord) => void;
+  /** Selected word ids; the first one is the anchor for Shift+click. */
+  selectedIds: string[];
+  onSelectWord: (word: TranscriptWord, extend?: boolean) => void;
+  onToggleCutWords: (ids: string[]) => void;
   onUpdateWordText?: (wordId: string, newText: string) => void;
   onRemoveFillers: () => void;
   onAutoHighlight: () => void;
@@ -47,11 +49,13 @@ const HIGHLIGHT_STYLES: Record<HighlightColor, string> = {
 
 export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   clip,
+  keeps,
   playhead,
   searchQuery,
   onSearchChange,
-  selectedWordId,
+  selectedIds,
   onSelectWord,
+  onToggleCutWords,
   onUpdateWordText,
   onRemoveFillers,
   onAutoHighlight,
@@ -70,24 +74,16 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   );
 
   const fillerWords = useMemo(
-    () => allWords.filter((w) => w.isFiller),
-    [allWords]
+    () => allWords.filter((w) => w.isFiller && isWordKept(w, keeps)),
+    [allWords, keeps]
   );
 
   const fillerCount = fillerWords.length;
 
-  const selectedWord = useMemo(() => {
-    if (selectedWordId) {
-      const found = allWords.find((w) => w.id === selectedWordId);
-      if (found) return found;
-    }
-    return (
-      allWords.find((w) => playhead >= w.start && playhead <= w.end) ||
-      allWords.find((w) => w.isHookWord) ||
-      allWords[0] ||
-      null
-    );
-  }, [selectedWordId, allWords, playhead]);
+  const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedWord = allWords.find((w) => w.id === selectedIds[0]) ?? null;
+  const selectionIsCut =
+    selected.size > 0 && allWords.filter((w) => selected.has(w.id)).every((w) => !isWordKept(w, keeps));
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -154,7 +150,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               onSearchChange(e.target.value);
               setSearchMatchIndex(0);
             }}
-            placeholder="Search transcript, hooks, fillers..."
+            placeholder="Search transcript..."
             className="w-full pl-8 pr-20 py-1.5 rounded-lg bg-[#201f22] text-[#e5e1e4] placeholder:text-[#958da1] text-[12px] focus:outline-none focus:ring-1 focus:ring-[#d2bbff] focus:bg-[#2a2a2c] transition-all"
           />
           {normalizedQuery && (
@@ -202,7 +198,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       </div>
 
       {/* Quick Action Tools */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+      <div className="flex flex-wrap items-center gap-1.5 pb-0.5">
         <button
           type="button"
           onClick={() => {
@@ -217,7 +213,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         >
           <Scissors className="w-3 h-3 text-[#4edea3]" />
           <span>
-            {fillerCount > 0 ? `Review ${fillerCount} Fillers` : 'Fillers Clean'}
+            {fillerCount > 0 ? `Review ${fillerCount} fillers` : 'No fillers found'}
           </span>
         </button>
 
@@ -230,6 +226,11 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           <span>Auto-Highlight</span>
         </button>
       </div>
+
+      <p className="text-[11px] text-[#958da1]">
+        Click a word, Shift+click another to select a range, then cut it from the video (Delete key).
+      </p>
+      {allWords.length === 0 && <p className="text-[12px] text-[#ffb4ab]">This clip has no transcript.</p>}
 
       {/* Filler Review Popover */}
       {showFillerReview && fillerCount > 0 && (
@@ -265,7 +266,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             }}
             className="w-full py-1 rounded bg-[#93000a] hover:bg-[#a8000b] text-[#ffdad6] text-[11px] font-medium transition-colors"
           >
-            Remove All {fillerCount} Fillers
+            Cut all {fillerCount} from the video
           </button>
         </div>
       )}
@@ -287,39 +288,17 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   : 'bg-[#201f22]/60 hover:bg-[#201f22]'
               }`}
             >
-              <div className="flex items-center justify-between mb-2 gap-2">
-                <span
-                  className={`font-mono text-[11px] flex items-center gap-1 tabular-nums ${
-                    active
-                      ? 'text-[#d2bbff]'
-                      : seg.badgeTone === 'tertiary'
-                      ? 'text-[#4edea3]'
-                      : 'text-[#958da1]'
-                  }`}
-                >
-                  {seg.badgeTone === 'tertiary' && !active && (
-                    <Zap className="w-3 h-3 text-[#4edea3] shrink-0" />
-                  )}
-                  <span>{seg.label}</span>
-                </span>
-
-                <span
-                  className={`font-mono text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap ${
-                    active
-                      ? 'bg-[#7c3aed] text-[#ede0ff]'
-                      : seg.badgeTone === 'tertiary'
-                      ? 'bg-[#007650]/30 text-[#4edea3]'
-                      : 'text-[#958da1]'
-                  }`}
-                >
-                  {active ? 'Active Frame' : seg.badgeText}
-                </span>
+              <div
+                className={`mb-2 font-mono text-[11px] tabular-nums ${active ? 'text-[#d2bbff]' : 'text-[#958da1]'}`}
+              >
+                {formatTimecode(seg.start)}
               </div>
 
               <p className="text-[14px] text-[#e5e1e4] leading-relaxed flex flex-wrap gap-1 items-center">
                 {seg.words.map((word) => {
                   const isPlayingWord = playhead >= word.start && playhead <= word.end;
-                  const isSelected = selectedWord?.id === word.id;
+                  const isSelected = selected.has(word.id);
+                  const isCut = !isWordKept(word, keeps);
                   const matchesSearch =
                     normalizedQuery.length > 0 &&
                     word.text.toLowerCase().includes(normalizedQuery);
@@ -327,7 +306,10 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                   let wordClass =
                     'hover:bg-[#353437] px-1 py-0.5 rounded cursor-pointer transition-all';
 
-                  if (isPlayingWord) {
+                  if (isCut) {
+                    wordClass =
+                      'px-1 py-0.5 rounded cursor-pointer text-[#958da1] line-through decoration-[#ffb4ab] opacity-60';
+                  } else if (isPlayingWord) {
                     wordClass =
                       'px-2 py-0.5 rounded-md bg-[#4edea3] text-[#003824] font-bold shadow-[0_0_12px_rgba(78,222,163,0.45)] scale-[1.03] inline-flex items-center gap-1 cursor-pointer';
                   } else if (word.highlight) {
@@ -350,14 +332,11 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                     <button
                       key={word.id}
                       type="button"
-                      onClick={() => onSelectWord(word)}
+                      onClick={(e) => onSelectWord(word, e.shiftKey)}
                       title={`Jump to ${formatTimecode(word.start)}`}
                       className={wordClass}
                     >
                       <span>{word.text}</span>
-                      {isPlayingWord && word.isHookWord && (
-                        <Flame className="w-3 h-3 inline shrink-0" />
-                      )}
                     </button>
                   );
                 })}
@@ -366,6 +345,19 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               {/* Word Inspector Context Strip */}
               {containsSelected && selectedWord && (
                 <div className="mt-3 bg-[#0e0e10]/85 rounded-lg p-2.5 flex flex-col gap-2 ring-1 ring-[#4a4455]/30">
+                  <button
+                    type="button"
+                    onClick={() => onToggleCutWords(selectedIds)}
+                    className={`w-full py-1.5 rounded text-[11px] font-semibold flex items-center justify-center gap-1.5 ${
+                      selectionIsCut
+                        ? 'bg-[#007650] hover:bg-[#008f62] text-white'
+                        : 'bg-[#93000a] hover:bg-[#a8000b] text-[#ffdad6]'
+                    }`}
+                  >
+                    <Scissors className="w-3 h-3" />
+                    {selectionIsCut ? 'Restore' : 'Cut'} {selected.size} word{selected.size > 1 ? 's' : ''}
+                    {selectionIsCut ? '' : ' from video'}
+                  </button>
                   <div className="flex items-center justify-between text-[#958da1] font-mono text-[10px] tabular-nums">
                     {editingWordId === selectedWord.id ? (
                       <div className="flex items-center gap-1 w-full mr-2">
@@ -411,16 +403,9 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
                       </div>
                     )}
 
-                    <span className="text-[#4edea3] shrink-0 ml-2">
-                      {selectedWord.isHookWord
-                        ? 'Hook Word'
-                        : selectedWord.isFiller
-                        ? 'Filler'
-                        : 'Selected'}
-                    </span>
                   </div>
 
-                  <div className="flex items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5">
                       {(
                         [

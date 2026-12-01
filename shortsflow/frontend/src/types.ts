@@ -2,7 +2,7 @@ import type { BrandKitConfig } from './types/studio';
 
 export type CaptionTemplateId = 'hormozi' | 'karaoke' | 'beast' | 'box' | 'clean';
 export type ClipLengthPreset = '<30s' | '30-60s' | '60-90s' | 'auto';
-/** generate: add captions | replace: blur captions burned into the source, add new | original: keep them */
+/** replace (and the older generate): hide captions already in the video, add new | original: keep them, add none */
 export type SubtitleMode = 'generate' | 'replace' | 'original';
 export type NavTab = 'create' | 'library' | 'results' | 'inspector' | 'brandkit' | 'calendar' | 'autopilot';
 

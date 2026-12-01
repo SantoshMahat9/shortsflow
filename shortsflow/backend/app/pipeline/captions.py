@@ -1,4 +1,5 @@
 from dataclasses import dataclass, replace
+from functools import lru_cache
 import logging
 from pathlib import Path
 import subprocess
@@ -6,7 +7,7 @@ import subprocess
 import cv2
 import numpy as np
 
-from app.pipeline.audio import resolve_ffmpeg_binaries
+from app.pipeline.audio import probe_video, resolve_ffmpeg_binaries
 
 logger = logging.getLogger(__name__)
 
@@ -198,41 +199,146 @@ def _longest_text_run(band_mask: np.ndarray, max_gap: int = 10) -> int:
     return max(best, run)
 
 
+def _centred_text_lines(frame_bgr: np.ndarray) -> list[tuple[int, int, int, int, int]]:
+    """
+    Horizontally centred lines of small bright letters, as (top, bottom, left, right, baseline) pixels.
+    Finds individual letters (thin bright shapes of similar height on one baseline), so it also sees
+    small captions with only a soft shadow, which the outline-based mask misses.
+    """
+    h, w = frame_bgr.shape[:2]
+    hsv = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)
+    gray = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2GRAY)
+    hue, sat, val = hsv[..., 0], hsv[..., 1], hsv[..., 2]
+    fill = ((val > 190) & (sat < 70)) | ((hue >= 18) & (hue <= 38) & (sat > 110) & (val > 170))
+    # Top-hat keeps thin bright strokes and drops large bright areas (sky, walls, shirts).
+    strokes = cv2.morphologyEx(gray, cv2.MORPH_TOPHAT, np.ones((13, 13), np.uint8)) > 50
+    _, _, stats, _ = cv2.connectedComponentsWithStats((fill & strokes).astype(np.uint8), connectivity=8)
+    glyphs = [
+        (int(x), int(y), int(x + gw), int(y + gh))
+        for x, y, gw, gh, area in stats[1:]
+        if 0.011 * h <= gh <= 0.09 * h and gw <= 2.2 * gh and area >= max(8, 0.15 * gw * gh)
+    ]
+    glyphs.sort(key=lambda g: g[3])
+    used: set[int] = set()
+    lines: list[tuple[int, int, int, int, int]] = []
+    for i, ref in enumerate(glyphs):
+        if i in used:
+            continue
+        ref_h = ref[3] - ref[1]
+        row = sorted(
+            (j for j, g in enumerate(glyphs)
+             # Letters stand on the baseline, or hang below it but start at a normal height (g, y, p).
+             if j not in used and 0.55 <= (g[3] - g[1]) / ref_h <= 1.8
+             and -0.2 * ref_h - 2 <= g[3] - ref[3] <= 0.5 * ref_h + 2
+             and (abs(g[3] - ref[3]) <= max(2, 0.2 * ref_h) or g[1] <= ref[1] + 0.5 * ref_h)),
+            key=lambda j: glyphs[j][0],
+        )
+        runs: list[list[int]] = [[]]
+        for j in row:
+            if runs[-1] and glyphs[j][0] - glyphs[runs[-1][-1]][2] > 1.3 * ref_h:
+                runs.append([])
+            runs[-1].append(j)
+        for run in runs:
+            if len(run) < 5:
+                continue
+            left, right = glyphs[run[0]][0], glyphs[run[-1]][2]
+            if abs((left + right) / 2 - w / 2) > 0.04 * w:
+                continue
+            # Most letters must share the baseline; scattered bright specks do not.
+            bottoms = sorted(glyphs[j][3] for j in run)
+            baseline = bottoms[len(bottoms) // 3]
+            if sum(abs(b - baseline) <= max(2, 0.2 * ref_h) for b in bottoms) < 0.6 * len(run):
+                continue
+            used.update(run)
+            lines.append((min(glyphs[j][1] for j in run), bottoms[-1], left, right, baseline))
+    return lines
+
+
+def _band_from_text_lines(frames: np.ndarray) -> tuple[float, float] | None:
+    """Caption band where centred text keeps returning on the same baseline with different wording."""
+    n, h = frames.shape[:2]
+    lines = [(f, *line) for f, frame in enumerate(frames) for line in _centred_text_lines(frame)]
+    best: list[tuple[int, ...]] = []
+    best_frames = 0
+    for ref in lines:
+        group = [x for x in lines if abs(x[5] - ref[5]) <= 0.012 * h]
+        n_frames = len({x[0] for x in group})
+        wordings = len({(x[3] // 8, x[4] // 8) for x in group})  # new text has a new left/right extent
+        # One caption can stay up for several sampled frames, so only a fifth need new wording.
+        if n_frames >= max(4, 0.25 * n) and wordings >= max(3, 0.2 * n_frames) and n_frames > best_frames:
+            best, best_frames = group, n_frames
+    if not best:
+        return None
+    top, bottom = min(x[1] for x in best), max(x[2] for x in best)
+    line_h = sorted(x[2] - x[1] for x in best)[len(best) // 2]
+    # Two-line captions: take in the lines directly above or below.
+    for x in sorted(lines, key=lambda x: min(abs(x[2] - top), abs(x[1] - bottom))):
+        if x[2] - x[1] <= 1.8 * line_h and x[1] <= bottom + 0.9 * line_h and x[2] >= top - 0.9 * line_h:
+            if max(bottom, x[2]) - min(top, x[1]) <= 3.5 * line_h:
+                top, bottom = min(top, x[1]), max(bottom, x[2])
+    return top / h, bottom / h
+
+
 def detect_burned_caption_band(
     video_path: Path,
     start_sec: float = 0.0,
     duration: float = 30.0,
-    max_frames: int = 14,
+    max_frames: int = 20,
 ) -> tuple[float, float] | None:
     """
-    Locate burned-in captions/banners in the source video.
-    Returns the band as (top, bottom) fractions of frame height, padded a little, or None.
-
-    A band qualifies when, in the top 30% or bottom 45% of the frame:
-    - many rows hold dense caption-like strokes (bright letters with dark outlines) in >=35% of frames, and
-    - the lettering changes between sampled frames (captions move on; static scenery and logos do not), and
-    - the strokes form one continuous line of text (a long packed run), not scattered bright objects.
+    Locate burned-in captions in the source video, as a slightly padded (top, bottom) fraction of the
+    frame height, or None. Results are cached: previews, re-renders and exports ask for the same clip.
     """
-    w, h = 480, 270
-    duration = max(1.0, float(duration))
-    fps = min(1.0, max_frames / duration)
     try:
+        mtime = video_path.stat().st_mtime_ns
+    except OSError:
+        return None
+    return _detect_caption_band_cached(str(video_path), mtime, round(start_sec, 2), round(duration, 2), max_frames)
+
+
+@lru_cache(maxsize=256)
+def _detect_caption_band_cached(
+    video: str, _mtime: int, start_sec: float, duration: float, max_frames: int
+) -> tuple[float, float] | None:
+    duration = max(1.0, duration)
+    fps = min(2.0, max_frames / duration)
+    try:
+        info = probe_video(Path(video))
+        scale = 960 / max(info.width, info.height)  # keep the shape, so portrait sources are not squashed
+        fw, fh = (max(2, int(round(v * scale / 2)) * 2) for v in (info.width, info.height))
         ffmpeg_bin, _ = resolve_ffmpeg_binaries()
         proc = subprocess.run(
-            [ffmpeg_bin, "-v", "error", "-ss", f"{max(0.0, start_sec):.3f}", "-i", str(video_path),
-             "-t", f"{duration:.3f}", "-vf", f"fps={fps:.4f},scale={w}:{h}",
+            [ffmpeg_bin, "-v", "error", "-ss", f"{max(0.0, start_sec):.3f}", "-i", video,
+             "-t", f"{duration:.3f}", "-vf", f"fps={fps:.4f},scale={fw}:{fh}",
              "-frames:v", str(max_frames), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
             capture_output=True, check=False,
         )
         raw = proc.stdout or b""
     except Exception as exc:
-        logger.debug("Caption band detection failed (%s)", exc)
+        logger.warning("Caption band detection failed (%s)", exc)
         return None
-    n = len(raw) // (w * h * 3)
+    n = len(raw) // (fw * fh * 3)
     if n < 3:
         return None
+    frames = np.frombuffer(raw[: n * fw * fh * 3], dtype=np.uint8).reshape((n, fh, fw, 3))
+    band = _band_from_text_lines(frames) or _band_from_outlined_text(frames)
+    if band is None:
+        return None
+    pad = 0.025
+    return max(0.0, band[0] - pad), min(1.0, band[1] + pad)
 
-    frames = np.frombuffer(raw[: n * w * h * 3], dtype=np.uint8).reshape((n, h, w, 3))
+
+def _band_from_outlined_text(frames_full: np.ndarray) -> tuple[float, float] | None:
+    """
+    Fallback for big stylised captions whose letters touch. A band qualifies when, in the top 30% or
+    bottom 45% of the frame:
+    - many rows hold dense caption-like strokes (bright letters with dark outlines) in >=35% of frames, and
+    - the lettering changes between sampled frames (captions move on; static scenery and logos do not), and
+    - the strokes are centred and form one continuous line of text, not scattered bright objects.
+    """
+    w, h = 480, 270
+    frames = np.stack([cv2.resize(f, (w, h), interpolation=cv2.INTER_AREA) for f in frames_full])
+    n = len(frames)
     masks = np.stack([_caption_stroke_mask(f) for f in frames])  # (frames, rows, cols)
     active = (masks.sum(axis=2) / float(w)) > 0.04                # caption-dense rows per frame
     persistence = active.mean(axis=0)
@@ -269,6 +375,10 @@ def detect_burned_caption_band(
             continue
         # Captions read as a continuous line of letters in the frames where the band is active.
         active_frames = [f for f in range(n) if active[f, y0:y1].any()]
+        # Captions sit in the middle; counters and logos ("HOUR 12" in a corner) do not.
+        columns = band[active_frames].sum(axis=(0, 1))
+        if not columns.any() or abs(float(np.average(np.arange(w), weights=columns)) / w - 0.5) > 0.12:
+            continue
         runs = sorted(_longest_text_run(band[f]) for f in active_frames)
         if not runs or runs[len(runs) // 2] < 0.15 * w:
             continue
@@ -278,8 +388,7 @@ def detect_burned_caption_band(
     if best is None:
         return None
     _, y0, y1 = best
-    pad = 0.025
-    return max(0.0, y0 / h - pad), min(1.0, y1 / h + pad)
+    return y0 / h, y1 / h
 
 
 def detect_hardcoded_subtitles(video_path: Path, start_sec: float = 0.0, duration: float = 30.0) -> tuple[bool, float]:
@@ -384,6 +493,7 @@ def build_ass_subtitles(
             "word": str(w["word"]).strip(),
             "start": max(0.0, float(w["start"]) - clip_start_sec),
             "end": max(0.05, float(w["end"]) - clip_start_sec),
+            "color": BRAND_ACCENT_ASS.get(str(w.get("highlight") or "")),  # keyword colour picked in the editor
         }
         for w in words
         if float(w["end"]) > clip_start_sec and float(w["start"]) < clip_end_sec and str(w.get("word", "")).strip()
@@ -399,7 +509,10 @@ def build_ass_subtitles(
             for idx, tok in enumerate(grp):
                 txt = _escape_ass(tok["word"].upper() if preset.uppercase else tok["word"])
                 if idx == active_idx:
-                    styled_tokens.append(f"{{\\c{preset.highlight_ass}\\fscx110\\fscy110}}{txt}{{\\rCaption}}")
+                    color = tok["color"] or preset.highlight_ass
+                    styled_tokens.append(f"{{\\c{color}\\fscx110\\fscy110}}{txt}{{\\rCaption}}")
+                elif tok["color"]:
+                    styled_tokens.append(f"{{\\c{tok['color']}}}{txt}{{\\rCaption}}")
                 else:
                     styled_tokens.append(txt)
 

@@ -83,7 +83,7 @@ export async function uploadVideoJob(params: {
   form.append('clip_length', params.clipLength);
   form.append('caption_template', params.captionTemplate);
   form.append('language', params.language);
-  form.append('subtitle_mode', params.subtitleMode ?? 'generate');
+  form.append('subtitle_mode', params.subtitleMode ?? 'replace');
   form.append('reframe_mode', params.reframeMode ?? 'single');
   form.append('rights_confirmed', String(params.rightsConfirmed));
 
@@ -114,7 +114,7 @@ export async function createJobFromPathOrUrl(params: {
       clip_length: params.clipLength,
       caption_template: params.captionTemplate,
       language: params.language,
-      subtitle_mode: params.subtitleMode ?? 'generate',
+      subtitle_mode: params.subtitleMode ?? 'replace',
       reframe_mode: params.reframeMode ?? 'single',
     }),
   });
@@ -176,7 +176,6 @@ export async function saveClipEditorState(
   clipId: string,
   payload: {
     editor_state: Record<string, unknown>;
-    words?: unknown[];
     trim_start?: number;
     trim_end?: number;
     hook_title?: string;
@@ -189,6 +188,20 @@ export async function saveClipEditorState(
     body: JSON.stringify(payload),
   });
   if (!res.ok) await throwApiError(res, 'Failed to save editor state');
+  return res.json();
+}
+
+/** Uncut, caption-free low-res render the editor plays; cached by the backend per layout. */
+export async function renderEditorPreview(
+  clipId: string,
+  options: { aspect_ratio: string; reframe_mode: string; manual_center_x: number; subtitle_mode: SubtitleMode }
+): Promise<{ video_url: string; duration: number; note: string | null }> {
+  const res = await fetch(`${API_BASE}/api/clips/${clipId}/editor-preview`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+  if (!res.ok) await throwApiError(res, 'Preview failed');
   return res.json();
 }
 
@@ -218,7 +231,15 @@ export interface StudioExportOptions {
   burn_captions?: boolean;
   subtitle_mode?: SubtitleMode;
   /** Edited transcript words; set words_relative when times are relative to the clip start. */
-  words?: { word: string; start: number; end: number }[];
+  words?: { word: string; start: number; end: number; highlight?: string | null }[];
+  /** Sections removed from the video, in seconds from the clip start. */
+  cuts?: { start: number; end: number }[];
+  /** Caption overrides; null fields keep the Brand Kit / template look. */
+  caption_style?: {
+    primaryAccent: string | null;
+    defaultTextCase: string | null;
+    defaultTypeface: string | null;
+  };
   words_relative?: boolean;
   /** imageUrl must be an /api/media/... URL (uploaded B-roll); other URLs are skipped by the renderer. */
   broll_items?: { imageUrl: string; start: number; duration: number; label?: string }[];

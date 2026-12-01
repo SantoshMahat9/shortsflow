@@ -6,17 +6,15 @@ import { formatTimecode } from '../../utils/audioSynth';
 interface SilenceModalProps {
   isOpen: boolean;
   clipId: string;
-  duration: number;
   onClose: () => void;
-  onApplyTrim: (intervals: SilenceInterval[]) => void;
+  onApplyCuts: (intervals: SilenceInterval[]) => void;
 }
 
 export const SilenceModal: React.FC<SilenceModalProps> = ({
   isOpen,
   clipId,
-  duration,
   onClose,
-  onApplyTrim,
+  onApplyCuts,
 }) => {
   const [loading, setLoading] = useState(false);
   const [intervals, setIntervals] = useState<SilenceInterval[]>([]);
@@ -32,8 +30,7 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const realClipId = clipId.startsWith('studio-') ? clipId.replace('studio-', '') : clipId;
-      const res = await detectSilence(realClipId);
+      const res = await detectSilence(clipId);
       setIntervals(res.silence_intervals);
       setSelectedIndices(res.silence_intervals.map((_, i) => i));
     } catch (err: unknown) {
@@ -61,7 +58,7 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
 
   const handleApply = () => {
     const chosen = selectedIndices.map((i) => intervals[i]);
-    onApplyTrim(chosen);
+    onApplyCuts(chosen);
     onClose();
   };
 
@@ -73,7 +70,7 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
           <div className="flex items-center gap-2">
             <AudioWaveform className="w-5 h-5 text-[#4edea3]" />
             <h3 className="font-[var(--font-display)] text-[16px] font-semibold text-[#e5e1e4]">
-              Silence Detection & Auto-Trim
+              Remove silences
             </h3>
           </div>
           <button
@@ -88,7 +85,7 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
         {/* Content */}
         <div className="p-5 flex flex-col gap-4">
           <div className="text-[12px] text-[#ccc3d8]">
-            FFmpeg scanned audio below -32dB threshold for pauses longer than 0.3s.
+            Pauses quieter than -32 dB for at least 0.4s. Each one is cut out of the video; music or game sound under the talking can hide pauses.
           </div>
 
           {loading ? (
@@ -102,7 +99,7 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
             </div>
           ) : intervals.length === 0 ? (
             <div className="p-4 rounded-xl bg-[#201f22] text-center text-[#958da1] text-[12px]">
-              No awkward pauses detected. Audio pacing is already optimal!
+              No pauses this quiet were found in the clip.
             </div>
           ) : (
             <div className="flex flex-col gap-2 max-h-56 overflow-y-auto pr-1">
@@ -146,7 +143,7 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
 
           {intervals.length > 0 && (
             <div className="p-3 rounded-xl bg-[#201f22] flex items-center justify-between font-mono text-[12px]">
-              <span className="text-[#958da1]">Estimated Duration Saved:</span>
+              <span className="text-[#958da1]">Up to:</span>
               <span className="text-[#4edea3] font-bold">-{totalTimeSaved.toFixed(2)}s</span>
             </div>
           )}
@@ -168,7 +165,7 @@ export const SilenceModal: React.FC<SilenceModalProps> = ({
             className="px-4 py-1.5 rounded-lg bg-[#4edea3] hover:bg-[#3ecb92] text-[#003824] text-[12px] font-bold flex items-center gap-1.5 shadow-md disabled:opacity-50"
           >
             <Scissors className="w-4 h-4" />
-            <span>Apply Silence Trim</span>
+            <span>Cut selected pauses</span>
           </button>
         </div>
       </div>

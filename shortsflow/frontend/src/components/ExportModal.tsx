@@ -12,27 +12,22 @@ import {
 } from 'lucide-react';
 import { ClipData } from '../types/studio';
 import { API_BASE, exportStudioClip, StudioExportResult } from '../api';
-import type { CaptionTemplateId } from '../types';
+import { captionGroups, editedDuration, keepRanges } from '../utils/timeline';
 
 interface ExportModalProps {
   isOpen: boolean;
   clip: ClipData;
-  onCompleteRender: (minutesUsed: number) => void;
+  onSaveClip: (clip: ClipData) => Promise<void>;
+  onCompleteRender: () => void;
   onClose: () => void;
 }
 
-/** Studio preset names ("Hormozi Bold", "Clean Studio") -> backend caption template id. */
-function captionTemplateFor(presetName: string): CaptionTemplateId {
-  const name = (presetName || '').toLowerCase();
-  const ids: CaptionTemplateId[] = ['hormozi', 'karaoke', 'beast', 'box', 'clean'];
-  return ids.find((id) => name.includes(id)) ?? 'hormozi';
-}
-
 function toSrtTime(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = Math.floor(sec % 60);
-  const ms = Math.floor((sec - Math.floor(sec)) * 1000);
+  const total = Math.round(sec * 1000);
+  const h = Math.floor(total / 3600000);
+  const m = Math.floor((total % 3600000) / 60000);
+  const s = Math.floor((total % 60000) / 1000);
+  const ms = total % 1000;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(
     2,
     '0'
@@ -42,35 +37,27 @@ function toSrtTime(sec: number): string {
 export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   clip,
+  onSaveClip,
   onCompleteRender,
   onClose,
 }) => {
   const [resolution, setResolution] = useState<'4K' | '1080p'>('1080p');
-  const [fps, setFps] = useState<'60' | '30'>('60');
+  const [fps, setFps] = useState<'60' | '30'>('30');
   const [burnCaptions, setBurnCaptions] = useState(true);
   const [rendering, setRendering] = useState(false);
-  const [stageIndex, setStageIndex] = useState(0);
-  const [progress, setProgress] = useState(0);
   const [done, setDone] = useState(false);
   const [exportResult, setExportResult] = useState<StudioExportResult | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const STAGES = [
-    'Preparing source video stream & trim markers...',
-    `Applying ${clip.aspectRatio} smart reframing & auto-tracking...`,
-    `Compositing ${clip.brollItems.length} B-Roll overlays & ${clip.sfxMarkers.length} SFX audio tracks...`,
-    `Burning ${clip.presetName} animated captions & encoding ${resolution} @ ${fps}fps...`,
-    'Master render complete!',
-  ];
+  const keeps = keepRanges(clip);
+  const finalDuration = editedDuration(keeps);
 
   useEffect(() => {
     if (!isOpen) {
       setRendering(false);
-      setProgress(0);
       setDone(false);
       setExportResult(null);
       setErrorMessage(null);
-      setStageIndex(0);
     }
   }, [isOpen]);
 
@@ -79,33 +66,28 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const handleStartRender = async () => {
     setRendering(true);
     setErrorMessage(null);
-    setProgress(15);
-    setStageIndex(0);
-
-    const stageTimer = setInterval(() => {
-      setProgress((prev) => {
-        const next = Math.min(88, prev + 12);
-        if (next > 70) setStageIndex(3);
-        else if (next > 45) setStageIndex(2);
-        else if (next > 20) setStageIndex(1);
-        return next;
-      });
-    }, 600);
-
     try {
-      const realClipId = clip.id.startsWith('studio-') ? clip.id.replace('studio-', '') : clip.id;
-      const res = await exportStudioClip(realClipId, {
+      await onSaveClip(clip); // keep the edits that produced this export
+      const res = await exportStudioClip(clip.id, {
         aspect_ratio: clip.aspectRatio,
         resolution,
         fps: Number(fps),
         burn_captions: burnCaptions,
+        subtitle_mode: clip.subtitleMode,
         trim_start: clip.trimStart,
         trim_end: clip.trimEnd,
         reframe_mode: clip.reframeMode,
-        caption_preset: captionTemplateFor(clip.presetName),
-        // Edited transcript (spelling fixes, removed fillers) so the export matches the editor.
+        manual_center_x: clip.manualCenterX,
+        caption_preset: clip.template,
+        caption_style: {
+          primaryAccent: clip.keywordHighlight,
+          defaultTextCase: clip.textCase,
+          defaultTypeface: clip.typeface || null,
+        },
+        cuts: clip.cuts.map((c) => ({ start: c.start, end: c.end })),
+        // Edited transcript; the backend drops words inside cuts and re-times the rest.
         words: clip.segments.flatMap((seg) =>
-          seg.words.map((w) => ({ word: w.text, start: w.start, end: w.end }))
+          seg.words.map((w) => ({ word: w.text, start: w.start, end: w.end, highlight: w.highlight }))
         ),
         words_relative: true,
         sfx_markers: clip.sfxMarkers.map((s) => ({ type: s.type, time: s.time })),
@@ -117,32 +99,24 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         })),
       });
 
-      clearInterval(stageTimer);
-      setProgress(100);
-      setStageIndex(4);
       setExportResult(res);
       setDone(true);
       setRendering(false);
-      onCompleteRender(Math.max(1, Math.round((clip.trimEnd - clip.trimStart) / 60)));
+      onCompleteRender();
     } catch (err: any) {
-      clearInterval(stageTimer);
       setRendering(false);
       setErrorMessage(err.message || 'Render failed. Please try again.');
     }
   };
 
   const handleDownloadSrt = () => {
-    const lines: string[] = [];
-    let idx = 1;
-    clip.segments.forEach((seg) => {
-      const text = seg.words.map((w) => w.text).join(' ');
-      if (!text.trim()) return;
-      lines.push(`${idx}`);
-      lines.push(`${toSrtTime(seg.start)} --> ${toSrtTime(seg.end)}`);
-      lines.push(clip.textCase === 'uppercase' ? text.toUpperCase() : text);
-      lines.push('');
-      idx += 1;
-    });
+    // One cue per on-screen caption line, timed to the edited video.
+    const lines = captionGroups(clip, keeps).flatMap((group, i) => [
+      String(i + 1),
+      `${toSrtTime(group[0].start)} --> ${toSrtTime(group[group.length - 1].end)}`,
+      group.map((w) => (clip.textCase === 'uppercase' ? w.text.toUpperCase() : w.text)).join(' '),
+      '',
+    ]);
     const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -162,6 +136,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       burnCaptions,
       preset: clip.presetName,
       trimRange: [clip.trimStart, clip.trimEnd],
+      cuts: clip.cuts,
       brollItems: clip.brollItems.map((b) => ({ label: b.label, start: b.start, duration: b.duration })),
       sfxMarkers: clip.sfxMarkers,
     };
@@ -204,13 +179,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div>
                 <div className="text-[13px] font-semibold text-[#e5e1e4]">{clip.title}</div>
                 <div className="font-mono text-[11px] text-[#958da1] tabular-nums">
-                  Trim: {clip.trimStart.toFixed(1)}s – {clip.trimEnd.toFixed(1)}s (
-                  {(clip.trimEnd - clip.trimStart).toFixed(1)}s) · {clip.presetName}
+                  {finalDuration.toFixed(1)}s after edits ({clip.cuts.length} cuts) · {clip.presetName}
                 </div>
               </div>
             </div>
             <span className="font-mono text-[12px] font-semibold text-[#4edea3] tabular-nums">
-              {clip.viralityScore.toFixed(1)} Virality
+              {clip.viralityScore > 0 ? `Score ${clip.viralityScore}` : 'Manual pick'}
             </span>
           </div>
 
@@ -290,21 +264,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           {/* Rendering Progress View */}
           {rendering && (
             <div className="py-6 flex flex-col gap-4">
-              <div className="flex items-center justify-between text-[12px]">
-                <span className="text-[#e5e1e4] font-medium flex items-center gap-2">
-                  <RefreshCw className="w-4 h-4 text-[#4edea3] animate-spin" />
-                  <span>{STAGES[stageIndex]}</span>
-                </span>
-                <span className="font-mono text-[#4edea3] font-bold">{progress}%</span>
-              </div>
-              <div className="w-full h-2 rounded-full bg-[#201f22] overflow-hidden">
-                <div
-                  className="h-full bg-gradient-to-r from-[#7c3aed] to-[#4edea3] transition-all duration-300 rounded-full"
-                  style={{ width: `${progress}%` }}
-                />
-              </div>
+              <span className="text-[13px] text-[#e5e1e4] font-medium flex items-center justify-center gap-2">
+                <RefreshCw className="w-4 h-4 text-[#4edea3] animate-spin" />
+                Rendering {finalDuration.toFixed(0)}s at {resolution}, {fps} fps...
+              </span>
               <span className="text-[11px] text-[#958da1] text-center">
-                FFmpeg encoding hardware acceleration active...
+                This usually takes about as long as the clip itself. 4K and 60 fps take longer.
               </span>
             </div>
           )}
@@ -315,16 +280,19 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div className="p-4 rounded-xl bg-[#007650]/20 border border-[#4edea3]/30 flex items-center gap-3">
                 <CheckCircle2 className="w-6 h-6 text-[#4edea3] shrink-0" />
                 <div>
-                  <div className="text-[13px] font-semibold text-[#e5e1e4]">Master Render Ready!</div>
+                  <div className="text-[13px] font-semibold text-[#e5e1e4]">Export ready</div>
                   <div className="text-[11px] text-[#ccc3d8]">
                     {resolution} @ {fps}fps · {clip.aspectRatio} · {exportResult?.size_bytes ? `${(exportResult.size_bytes / (1024 * 1024)).toFixed(1)} MB` : 'Optimized MP4'}
+                  </div>
+                  <div className="text-[11px] text-[#ccc3d8]">
+                    Clip Studio now uses this version for download and publishing.
                   </div>
                 </div>
               </div>
 
               {exportResult?.video_url && (
                 <a
-                  href={`${API_BASE}${exportResult.video_url}?download=${encodeURIComponent(`shortsflow-clip-${clip.number}.mp4`)}`}
+                  href={`${API_BASE}${exportResult.video_url}?download=${encodeURIComponent(`shortsflow-clip-${clip.number}.mp4`)}&v=${exportResult.size_bytes}`}
                   download={`shortsflow-clip-${clip.number}.mp4`}
                   target="_blank"
                   rel="noreferrer"
@@ -373,12 +341,12 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           {!done && (
             <button
               type="button"
-              disabled={rendering}
+              disabled={rendering || keeps.length === 0}
               onClick={handleStartRender}
               className="px-5 py-2 rounded-xl bg-[#7c3aed] hover:bg-[#6d28d9] text-[#ede0ff] text-[13px] font-semibold flex items-center gap-2 shadow-lg disabled:opacity-50 transition-all"
             >
               <Sparkles className="w-4 h-4 text-[#d2bbff]" />
-              <span>{rendering ? 'Rendering with FFmpeg...' : 'Render & Export Studio Clip'}</span>
+              <span>{rendering ? 'Rendering...' : 'Export clip'}</span>
             </button>
           )}
         </div>

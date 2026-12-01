@@ -1,8 +1,7 @@
 import React, { useRef, useState } from 'react';
-import { Layers, Upload, Plus, X, Film, Check } from 'lucide-react';
+import { Layers, Upload, Plus, X } from 'lucide-react';
 import { BrollItem } from '../../types/studio';
-import { STUDIO_IMAGES } from '../../data/mockStudioData';
-import { uploadBrollFile } from '../../api';
+import { API_BASE, uploadBrollFile } from '../../api';
 
 interface BrollModalProps {
   isOpen: boolean;
@@ -12,12 +11,6 @@ interface BrollModalProps {
   onAddBroll: (item: Omit<BrollItem, 'id'>) => void;
 }
 
-const PRESET_BROLLS = [
-  { label: 'Cloud Server Rack', url: STUDIO_IMAGES.brollServer, category: 'Tech' },
-  { label: 'Podcast Microphone', url: STUDIO_IMAGES.mainSpeaker, category: 'Studio' },
-  { label: 'Creative Studio Co-Host', url: STUDIO_IMAGES.coHostSpeaker, category: 'Aesthetic' },
-];
-
 export const BrollModal: React.FC<BrollModalProps> = ({
   isOpen,
   initialTime,
@@ -25,8 +18,8 @@ export const BrollModal: React.FC<BrollModalProps> = ({
   onClose,
   onAddBroll,
 }) => {
-  const [selectedUrl, setSelectedUrl] = useState<string>(PRESET_BROLLS[0].url);
-  const [label, setLabel] = useState<string>(PRESET_BROLLS[0].label);
+  const [selectedUrl, setSelectedUrl] = useState<string>('');
+  const [label, setLabel] = useState<string>('');
   const [startTime, setStartTime] = useState<number>(Math.max(0, Math.min(duration, initialTime)));
   const [brollDuration, setBrollDuration] = useState<number>(2.5);
   const [isUploading, setIsUploading] = useState<boolean>(false);
@@ -91,7 +84,7 @@ export const BrollModal: React.FC<BrollModalProps> = ({
             <input
               type="file"
               ref={fileInputRef}
-              accept="video/*,image/*"
+              accept=".jpg,.jpeg,.png,.webp,.gif,.mp4,.mov,.webm"
               className="hidden"
               onChange={handleFileUpload}
             />
@@ -112,33 +105,17 @@ export const BrollModal: React.FC<BrollModalProps> = ({
             </div>
           )}
 
-          {/* Preset list */}
-          <div className="grid grid-cols-3 gap-2.5">
-            {PRESET_BROLLS.map((item) => (
-              <div
-                key={item.label}
-                onClick={() => {
-                  setSelectedUrl(item.url);
-                  setLabel(item.label);
-                }}
-                className={`relative rounded-xl overflow-hidden border cursor-pointer aspect-video group transition-all ${
-                  selectedUrl === item.url
-                    ? 'border-[#4edea3] ring-2 ring-[#4edea3]/40'
-                    : 'border-[#4a4455]/30 hover:border-[#4a4455]'
-                }`}
-              >
-                <img src={item.url} alt={item.label} className="w-full h-full object-cover" />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent p-1.5 flex flex-col justify-end">
-                  <span className="text-[10px] font-medium text-white truncate">{item.label}</span>
-                </div>
-                {selectedUrl === item.url && (
-                  <div className="absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-[#4edea3] text-black flex items-center justify-center">
-                    <Check className="w-3 h-3 stroke-[3]" />
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+          {selectedUrl ? (
+            /\.(mp4|mov|webm)$/i.test(selectedUrl) ? (
+              <video src={`${API_BASE}${selectedUrl}`} controls muted className="max-h-48 rounded-xl bg-black" />
+            ) : (
+              <img src={`${API_BASE}${selectedUrl}`} alt={label} className="max-h-48 rounded-xl object-contain bg-black" />
+            )
+          ) : (
+            <div className="rounded-xl border border-dashed border-[#4a4455] p-6 text-center text-[12px] text-[#958da1]">
+              Upload an image or video to show over this part of the clip. The clip's sound keeps playing.
+            </div>
+          )}
 
           {/* Label */}
           <div className="flex flex-col gap-1.5">
@@ -194,7 +171,8 @@ export const BrollModal: React.FC<BrollModalProps> = ({
           <button
             type="button"
             onClick={handleConfirm}
-            className="px-4 py-1.5 rounded-lg bg-[#007650] hover:bg-[#008f62] text-[#e5e1e4] text-[12px] font-semibold flex items-center gap-1.5 shadow-md"
+            disabled={!selectedUrl || isUploading}
+            className="disabled:opacity-40 px-4 py-1.5 rounded-lg bg-[#007650] hover:bg-[#008f62] text-[#e5e1e4] text-[12px] font-semibold flex items-center gap-1.5 shadow-md"
           >
             <Plus className="w-4 h-4" />
             <span>Place on Track V2</span>
