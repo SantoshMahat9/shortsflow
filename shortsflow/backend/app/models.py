@@ -15,6 +15,17 @@ def _uuid() -> str:
     return str(uuid.uuid4())
 
 
+class AppAuth(Base):
+    """Single row: the owner's password hash (scrypt) and the key that signs login sessions."""
+
+    __tablename__ = "app_auth"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    session_secret: Mapped[str] = mapped_column(String(128), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class TranscriptCache(Base):
     """Caches word-level transcription keyed by (file_sha256, language) so re-runs skip Whisper."""
 

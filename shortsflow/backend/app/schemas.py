@@ -252,6 +252,22 @@ class JobOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class PasswordRequest(BaseModel):
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=1, max_length=200)
+
+
+class AuthStatus(BaseModel):
+    authenticated: bool
+    password_set: bool
+    can_setup: bool  # no password yet, and this browser is on the PC running ShortsFlow
+    password_from_env: bool
+
+
 class SeoSuggestions(BaseModel):
     titles: list[str]
     description: str

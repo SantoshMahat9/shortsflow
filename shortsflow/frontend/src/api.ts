@@ -23,6 +23,51 @@ export const API_BASE: string =
  * Throw an Error carrying the backend's message. FastAPI sends `detail` as a string for HTTPException
  * but as a list of {loc, msg} objects for validation errors, which used to surface as "[object Object]".
  */
+/** Fired when the backend answers 401: the login screen takes over (see AuthGate). */
+export const AUTH_REQUIRED_EVENT = 'shortsflow:auth-required';
+
+/** fetch for the ShortsFlow API: sends the login cookie (also to the dev server's other port). */
+async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const res = await fetch(input, { credentials: 'include', ...init });
+  if (res.status === 401 && !input.includes('/api/auth/')) {
+    window.dispatchEvent(new Event(AUTH_REQUIRED_EVENT));
+  }
+  return res;
+}
+
+export interface AuthStatus {
+  authenticated: boolean;
+  password_set: boolean;
+  /** No password yet, and this browser is on the PC that runs ShortsFlow. */
+  can_setup: boolean;
+  password_from_env: boolean;
+}
+
+export async function getAuthStatus(): Promise<AuthStatus> {
+  const res = await apiFetch(`${API_BASE}/api/auth/status`);
+  if (!res.ok) await throwApiError(res, 'ShortsFlow is not reachable');
+  return res.json();
+}
+
+async function postAuth(path: string, body: unknown, fallback: string): Promise<AuthStatus> {
+  const res = await apiFetch(`${API_BASE}/api/auth/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) await throwApiError(res, fallback);
+  return res.json();
+}
+
+export const login = (password: string) => postAuth('login', { password }, 'Login failed');
+export const setupPassword = (password: string) => postAuth('setup', { password }, 'Could not create the password');
+export const changePassword = (current_password: string, new_password: string) =>
+  postAuth('password', { current_password, new_password }, 'Could not change the password');
+
+export async function logout(): Promise<void> {
+  await apiFetch(`${API_BASE}/api/auth/logout`, { method: 'POST' });
+}
+
 async function throwApiError(res: Response, fallback: string): Promise<never> {
   let message = fallback;
   try {
@@ -51,7 +96,7 @@ export function mediaUrl(relPath: string | null | undefined): string {
 
 export async function getHealth(): Promise<HealthInfo | null> {
   try {
-    const res = await fetch(`${API_BASE}/health`);
+    const res = await apiFetch(`${API_BASE}/health`);
     if (!res.ok) return null;
     return res.json();
   } catch {
@@ -60,13 +105,13 @@ export async function getHealth(): Promise<HealthInfo | null> {
 }
 
 export async function listJobs(): Promise<JobRecord[]> {
-  const res = await fetch(`${API_BASE}/api/jobs`);
+  const res = await apiFetch(`${API_BASE}/api/jobs`);
   if (!res.ok) await throwApiError(res, 'Failed to load jobs');
   return res.json();
 }
 
 export async function getJob(jobId: string): Promise<JobRecord> {
-  const res = await fetch(`${API_BASE}/api/jobs/${jobId}`);
+  const res = await apiFetch(`${API_BASE}/api/jobs/${jobId}`);
   if (!res.ok) await throwApiError(res, 'Job not found');
   return res.json();
 }
@@ -91,7 +136,7 @@ export async function uploadVideoJob(params: {
   form.append('reframe_mode', params.reframeMode ?? 'single');
   form.append('rights_confirmed', String(params.rightsConfirmed));
 
-  const res = await fetch(`${API_BASE}/api/jobs/upload`, { method: 'POST', body: form });
+  const res = await apiFetch(`${API_BASE}/api/jobs/upload`, { method: 'POST', body: form });
   if (!res.ok) await throwApiError(res, 'Upload failed');
   return res.json();
 }
@@ -107,7 +152,7 @@ export async function createJobFromPathOrUrl(params: {
   subtitleMode?: SubtitleMode;
   reframeMode?: ReframeLayout;
 }): Promise<JobRecord> {
-  const res = await fetch(`${API_BASE}/api/jobs`, {
+  const res = await apiFetch(`${API_BASE}/api/jobs`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -127,7 +172,7 @@ export async function createJobFromPathOrUrl(params: {
 }
 
 export async function retryJob(jobId: string): Promise<JobRecord> {
-  const res = await fetch(`${API_BASE}/api/jobs/${jobId}/retry`, { method: 'POST' });
+  const res = await apiFetch(`${API_BASE}/api/jobs/${jobId}/retry`, { method: 'POST' });
   if (!res.ok) await throwApiError(res, 'Retry failed');
   return res.json();
 }
@@ -136,7 +181,7 @@ export async function updateClip(
   clipId: string,
   patch: Partial<Pick<ClipRecord, 'title' | 'description' | 'hashtags' | 'tags' | 'hook_title' | 'caption_template' | 'approved'>>
 ): Promise<ClipRecord> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}`, {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -147,7 +192,7 @@ export async function updateClip(
 
 /** Title options, description, tags and hashtags for a clip (saved as suggestions, not applied). */
 export async function suggestClipSeo(clipId: string): Promise<SeoSuggestions> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/seo`, { method: 'POST' });
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/seo`, { method: 'POST' });
   if (!res.ok) await throwApiError(res, 'Could not write SEO');
   return res.json();
 }
@@ -163,7 +208,7 @@ export async function rerenderClip(
     manual_center_x?: number;
   }
 ): Promise<ClipRecord> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/rerender`, {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/rerender`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options || {}),
@@ -173,12 +218,12 @@ export async function rerenderClip(
 }
 
 export async function deleteClip(clipId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}`, { method: 'DELETE' });
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}`, { method: 'DELETE' });
   if (!res.ok) await throwApiError(res, 'Failed to delete clip');
 }
 
 export async function getClip(clipId: string): Promise<ClipRecord> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}`);
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}`);
   if (!res.ok) await throwApiError(res, 'Failed to load clip');
   return res.json();
 }
@@ -193,7 +238,7 @@ export async function saveClipEditorState(
     title?: string;
   }
 ): Promise<ClipRecord> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/editor-state`, {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/editor-state`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -207,7 +252,7 @@ export async function renderEditorPreview(
   clipId: string,
   options: { aspect_ratio: string; reframe_mode: string; manual_center_x: number; subtitle_mode: SubtitleMode }
 ): Promise<{ video_url: string; duration: number; note: string | null }> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/editor-preview`, {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/editor-preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
@@ -225,7 +270,7 @@ export interface SilenceInterval {
 export async function detectSilence(
   clipId: string
 ): Promise<{ silence_intervals: SilenceInterval[]; total_silence_sec: number }> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/detect-silence`, { method: 'POST' });
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/detect-silence`, { method: 'POST' });
   if (!res.ok) await throwApiError(res, 'Silence detection failed');
   return res.json();
 }
@@ -272,7 +317,7 @@ export async function exportStudioClip(
   clipId: string,
   options: StudioExportOptions
 ): Promise<StudioExportResult> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/export-studio`, {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/export-studio`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
@@ -284,7 +329,7 @@ export async function exportStudioClip(
 export async function uploadBrollFile(file: File): Promise<{ media_url: string; label: string; size: number }> {
   const form = new FormData();
   form.append('file', file);
-  const res = await fetch(`${API_BASE}/api/upload-broll`, { method: 'POST', body: form });
+  const res = await apiFetch(`${API_BASE}/api/upload-broll`, { method: 'POST', body: form });
   if (!res.ok) await throwApiError(res, 'B-Roll upload failed');
   return res.json();
 }
@@ -292,7 +337,7 @@ export async function uploadBrollFile(file: File): Promise<{ media_url: string; 
 // === Step 3: YouTube OAuth & Schedule ===
 
 export async function getAutomationSettings(): Promise<AutomationSettings> {
-  const res = await fetch(`${API_BASE}/api/settings`);
+  const res = await apiFetch(`${API_BASE}/api/settings`);
   if (!res.ok) await throwApiError(res, 'Failed to load settings');
   return res.json();
 }
@@ -300,7 +345,7 @@ export async function getAutomationSettings(): Promise<AutomationSettings> {
 export async function updateAutomationSettings(
   patch: Partial<AutomationSettings>
 ): Promise<AutomationSettings> {
-  const res = await fetch(`${API_BASE}/api/settings`, {
+  const res = await apiFetch(`${API_BASE}/api/settings`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(patch),
@@ -310,7 +355,7 @@ export async function updateAutomationSettings(
 }
 
 export async function listScheduledClips(): Promise<ClipRecord[]> {
-  const res = await fetch(`${API_BASE}/api/schedule`);
+  const res = await apiFetch(`${API_BASE}/api/schedule`);
   if (!res.ok) await throwApiError(res, 'Failed to load schedule');
   return res.json();
 }
@@ -320,7 +365,7 @@ export async function scheduleOrPublishClip(
   mode: 'now' | 'schedule',
   scheduledAt?: string
 ): Promise<ClipRecord> {
-  const res = await fetch(`${API_BASE}/api/clips/${clipId}/schedule`, {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/schedule`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -333,32 +378,32 @@ export async function scheduleOrPublishClip(
 }
 
 export async function getYouTubeStatus(): Promise<YouTubeStatus> {
-  const res = await fetch(`${API_BASE}/api/youtube/status`);
+  const res = await apiFetch(`${API_BASE}/api/youtube/status`);
   if (!res.ok) await throwApiError(res, 'Failed to check YouTube status');
   return res.json();
 }
 
 export async function getYouTubeAuthUrl(): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/youtube/auth-url`);
+  const res = await apiFetch(`${API_BASE}/api/youtube/auth-url`);
   if (!res.ok) await throwApiError(res, 'OAuth not configured');
   const data = await res.json();
   return data.auth_url;
 }
 
 export async function disconnectYouTube(): Promise<void> {
-  await fetch(`${API_BASE}/api/youtube/disconnect`, { method: 'POST' });
+  await apiFetch(`${API_BASE}/api/youtube/disconnect`, { method: 'POST' });
 }
 
 // === Step 4: Autopilot ===
 
 export async function listAutopilotRuns(): Promise<AutopilotRun[]> {
-  const res = await fetch(`${API_BASE}/api/autopilot/runs`);
+  const res = await apiFetch(`${API_BASE}/api/autopilot/runs`);
   if (!res.ok) return [];
   return res.json();
 }
 
 export async function scanAutopilotFolder(): Promise<JobRecord[]> {
-  const res = await fetch(`${API_BASE}/api/autopilot/scan`, { method: 'POST' });
+  const res = await apiFetch(`${API_BASE}/api/autopilot/scan`, { method: 'POST' });
   if (!res.ok) await throwApiError(res, 'Autopilot scan failed');
   return res.json();
 }
@@ -370,7 +415,7 @@ export async function searchJobMoments(
   query: string,
   topK: number = 3
 ): Promise<MomentSearchResponse> {
-  const res = await fetch(`${API_BASE}/api/jobs/${jobId}/search-moments`, {
+  const res = await apiFetch(`${API_BASE}/api/jobs/${jobId}/search-moments`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, top_k: topK }),
@@ -389,7 +434,7 @@ export async function clipCustomMoment(
     caption_template?: CaptionTemplateId;
   }
 ): Promise<ClipRecord> {
-  const res = await fetch(`${API_BASE}/api/jobs/${jobId}/clip-moment`, {
+  const res = await apiFetch(`${API_BASE}/api/jobs/${jobId}/clip-moment`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),

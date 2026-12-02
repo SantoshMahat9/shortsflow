@@ -43,6 +43,13 @@ class Settings(BaseSettings):
 
     CORS_ORIGINS: str = "http://localhost:3010,http://127.0.0.1:3010"
 
+    # Login. Leave APP_PASSWORD empty to create the password in the app (from a browser on this PC);
+    # set it on servers. SESSION_SECRET keeps logins valid across restarts where the database is not kept.
+    # AUTH_ENABLED=false turns the login off entirely: only for the test suite, never on a reachable server.
+    AUTH_ENABLED: bool = True
+    APP_PASSWORD: str = ""
+    SESSION_SECRET: str = ""
+
     @property
     def storage_root(self) -> Path:
         p = Path(self.STORAGE_DIR)

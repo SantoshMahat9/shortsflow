@@ -141,7 +141,7 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   useEffect(() => {
     let pollTimer: number | undefined;
     let stopped = false;
-    const es = new EventSource(`${API_BASE}/api/jobs/${jobId}/stream`);
+    const es = new EventSource(`${API_BASE}/api/jobs/${jobId}/stream`, { withCredentials: true });
 
     // If the live stream drops (backend restart, proxy timeout), keep the page updating by polling.
     const startPolling = () => {

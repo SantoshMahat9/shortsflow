@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, Plus, Sparkles } from 'lucide-react';
 import type { HealthInfo, NavTab } from '../types';
+import { AccountMenu } from './AccountMenu';
 import { BrandLogo } from './BrandLogo';
 
 interface HeaderProps {
@@ -88,6 +89,7 @@ export const Header: React.FC<HeaderProps> = ({
           <Plus className="h-3.5 w-3.5" />
           New Video
         </button>
+        <AccountMenu />
       </div>
     </header>
   );

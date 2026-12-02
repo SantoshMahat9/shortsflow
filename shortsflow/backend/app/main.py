@@ -12,7 +12,7 @@ import threading
 from typing import AsyncGenerator
 import uuid
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,7 +38,9 @@ from app.pipeline.timeline import build_keep_ranges, remap_words, total_duration
 from app.schemas import (
     AutomationSettingsOut,
     AutomationSettingsUpdate,
+    AuthStatus,
     AutopilotRunOut,
+    ChangePasswordRequest,
     ClipOut,
     ClipRerenderRequest,
     ClipUpdate,
@@ -50,6 +52,7 @@ from app.schemas import (
     MomentSearchHit,
     MomentSearchRequest,
     MomentSearchResponse,
+    PasswordRequest,
     SaveEditorStateRequest,
     SeoSuggestions,
     ScheduleClipRequest,
@@ -60,6 +63,7 @@ from app.schemas import (
     StudioExportResponse,
     SubtitleMode,
 )
+from app.services import auth
 from app.services.autopilot import scan_watch_folder
 from app.services.search import search_transcript_moments, warm_up_embedder
 from app.services.seo import clean_tags, generate_seo
@@ -151,6 +155,8 @@ def recover_interrupted_jobs() -> int:
 async def lifespan(_: FastAPI):
     init_db()
     cfg = get_settings()
+    with SessionLocal() as db:
+        auth.load_state(db, cfg)
     if cfg.LOCAL_BACKGROUND_DISPATCH:
         recovered = recover_interrupted_jobs()
         if recovered:
@@ -169,6 +175,8 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="ShortsFlow API", version="1.0.0", lifespan=lifespan)
 
 _cfg = get_settings()
+# Added first so CORSMiddleware (added next, so outermost) also puts CORS headers on 401/403 answers.
+app.add_middleware(auth.AuthMiddleware, get_settings=get_settings, session_factory=SessionLocal)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cfg.cors_origin_list or ["*"],
@@ -188,6 +196,93 @@ def health() -> dict:
         "groq_configured": bool(cfg.GROQ_API_KEY),
         "anthropic_configured": bool(cfg.ANTHROPIC_API_KEY),
     }
+
+
+# === Login ===
+
+def _set_session(request: Request, response: Response) -> None:
+    response.set_cookie(
+        auth.COOKIE_NAME, auth.STATE.issue(), max_age=auth.SESSION_SECONDS, httponly=True, samesite="lax",
+        secure=auth.is_https(request.scope), path="/",
+    )
+
+
+def _check_new_password(password: str) -> None:
+    if len(password) < auth.MIN_PASSWORD_LENGTH:
+        raise HTTPException(status_code=400, detail=f"Use at least {auth.MIN_PASSWORD_LENGTH} characters.")
+
+
+@app.get("/api/auth/status", response_model=AuthStatus)
+def auth_status(request: Request, settings: Settings = Depends(get_settings)) -> AuthStatus:
+    state = auth.STATE
+    enabled = settings.AUTH_ENABLED
+    return AuthStatus(
+        authenticated=(not enabled) or state.valid(auth.session_cookie(request.scope)),
+        password_set=state.password_set or not enabled,
+        can_setup=enabled and not state.password_set and auth.is_direct_local(request.scope),
+        password_from_env=bool(state.env_password),
+    )
+
+
+@app.post("/api/auth/setup", response_model=AuthStatus)
+def auth_setup(
+    payload: PasswordRequest, request: Request, response: Response,
+    db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
+) -> AuthStatus:
+    """Create the password. Only once, and only from a browser on the PC that runs ShortsFlow."""
+    if auth.STATE.password_set:
+        raise HTTPException(status_code=409, detail="A password already exists. Log in instead.")
+    if not auth.is_direct_local(request.scope):
+        raise HTTPException(status_code=403, detail="Create the password on the PC running ShortsFlow (http://localhost:8010).")
+    _check_new_password(payload.password)
+    auth.save_password(db, payload.password)
+    _set_session(request, response)
+    return AuthStatus(authenticated=True, password_set=True, can_setup=False, password_from_env=False)
+
+
+@app.post("/api/auth/login", response_model=AuthStatus)
+def auth_login(payload: PasswordRequest, request: Request, response: Response) -> AuthStatus:
+    state = auth.STATE
+    if not state.password_set:
+        raise HTTPException(status_code=409, detail="No password yet. Create one on the PC running ShortsFlow.")
+    key = auth.client_key(request.scope)
+    wait = state.locked_for(key)
+    if wait:
+        raise HTTPException(status_code=429, detail=f"Too many wrong passwords. Try again in {wait // 60 + 1} min.")
+    if not state.check_password(payload.password):
+        state.record_failure(key)
+        raise HTTPException(status_code=401, detail="Wrong password.")
+    state.clear_failures(key)
+    _set_session(request, response)
+    return AuthStatus(authenticated=True, password_set=True, can_setup=False, password_from_env=bool(state.env_password))
+
+
+@app.post("/api/auth/logout")
+def auth_logout(response: Response) -> dict:
+    response.delete_cookie(auth.COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.post("/api/auth/password", response_model=AuthStatus)
+def auth_change_password(
+    payload: ChangePasswordRequest, request: Request, response: Response, db: Session = Depends(get_db),
+) -> AuthStatus:
+    """Change the password. Every other logged-in device is signed out."""
+    state = auth.STATE
+    if not state.valid(auth.session_cookie(request.scope)):
+        raise HTTPException(status_code=401, detail="Log in to use ShortsFlow.")
+    if state.env_password:
+        raise HTTPException(status_code=400, detail="The password comes from APP_PASSWORD in .env. Change it there.")
+    key = auth.client_key(request.scope)
+    if state.locked_for(key):
+        raise HTTPException(status_code=429, detail="Too many wrong passwords. Try again later.")
+    if not state.check_password(payload.current_password):
+        state.record_failure(key)
+        raise HTTPException(status_code=401, detail="The current password is wrong.")
+    _check_new_password(payload.new_password)
+    auth.save_password(db, payload.new_password)
+    _set_session(request, response)
+    return AuthStatus(authenticated=True, password_set=True, can_setup=False, password_from_env=False)
 
 
 @app.get("/api/templates")

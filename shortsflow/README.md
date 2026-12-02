@@ -20,6 +20,18 @@ Turn long-form videos into ready-to-publish 9:16 YouTube Shorts in minutes, revi
    ```
 3. Open **http://localhost:3010** (API docs at **http://localhost:8010/docs**).
 
+## Login
+ShortsFlow asks for a password before it shows anything.
+
+- **First time:** open http://localhost:8010 **on the PC that runs ShortsFlow** and create the password. For
+  safety it cannot be created from a phone or another device.
+- **Docker or a server:** set `APP_PASSWORD` (and `SESSION_SECRET`, any long random text) in `.env`, because
+  there the browser never counts as "on this PC".
+- **Change it:** account button (top right) → Change password. Every other device is signed out.
+- **Forgot it:** stop ShortsFlow, then in `shortsflow/backend` run `.venv\Scripts\python.exe -m app.reset_password`
+  and create a new one at http://localhost:8010. Videos and settings are kept.
+- 5 wrong passwords lock that device out for 10 minutes.
+
 ## Run on your own Windows PC (no Docker)
 After the first-time setup in the root README, double-click **`start-shortsflow.cmd`**. It builds the website and
 runs everything on **http://localhost:8010**. Keep its window open; closing it stops ShortsFlow.
