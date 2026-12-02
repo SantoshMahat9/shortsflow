@@ -2,6 +2,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import logging
 import re
 
+from pydantic import BaseModel
+
+from app.services.llm import claude_json
+
 logger = logging.getLogger(__name__)
 
 _SENTENCE_END_RE = re.compile(r"[.!?]+[\"'\)\]]*$")
@@ -13,42 +17,19 @@ LENGTH_BOUNDS: dict[str, tuple[float, float]] = {
     "auto": (15.0, 75.0),
 }
 
-MOMENTS_TOOL = {
-    "name": "submit_moments",
-    "description": "Return ranked non-overlapping viral YouTube Shorts moments.",
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "moments": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "start_sec": {"type": "number"},
-                        "end_sec": {"type": "number"},
-                        "virality_score": {"type": "integer", "minimum": 1, "maximum": 100},
-                        "hook_title": {"type": "string", "description": "3-6 word hook shown in first 3 seconds"},
-                        "title": {"type": "string", "description": "YouTube Shorts title under 90 chars"},
-                        "description": {"type": "string", "description": "Short engaging description"},
-                        "hashtags": {"type": "array", "items": {"type": "string"}},
-                        "reason": {"type": "string"},
-                    },
-                    "required": [
-                        "start_sec",
-                        "end_sec",
-                        "virality_score",
-                        "hook_title",
-                        "title",
-                        "description",
-                        "hashtags",
-                        "reason",
-                    ],
-                },
-            }
-        },
-        "required": ["moments"],
-    },
-}
+class Moment(BaseModel):
+    start_sec: float
+    end_sec: float
+    virality_score: int
+    hook_title: str  # 3-6 word hook shown in the first 3 seconds
+    title: str  # YouTube Shorts title under 90 characters
+    description: str
+    hashtags: list[str]
+    reason: str
+
+
+class MomentList(BaseModel):
+    moments: list[Moment]
 
 
 MOMENTS_SYSTEM_PROMPT = """You are a short-form video editor choosing clips from long videos for YouTube Shorts.
@@ -188,8 +169,6 @@ def _call_claude_window(
     api_key: str,
     model_name: str,
 ) -> list[dict]:
-    import anthropic
-
     lines = [f"[{s['start']:.2f}-{s['end']:.2f}] {s['text']}" for s in window_segs]
     prompt = (
         f"Pick up to {num_clips} moments from this transcript that would work as standalone YouTube Shorts, "
@@ -198,19 +177,8 @@ def _call_claude_window(
         "same timeline, starting at the beginning of a sentence and ending after a complete thought.\n\n"
         "<transcript>\n" + "\n".join(lines) + "\n</transcript>"
     )
-    client = anthropic.Anthropic(api_key=api_key)
-    resp = client.messages.create(
-        model=model_name,
-        max_tokens=4096,
-        system=MOMENTS_SYSTEM_PROMPT,
-        tools=[MOMENTS_TOOL],
-        tool_choice={"type": "tool", "name": "submit_moments"},
-        messages=[{"role": "user", "content": prompt}],
-    )
-    for block in resp.content:
-        if getattr(block, "type", None) == "tool_use" and block.name == "submit_moments":
-            return list(block.input.get("moments", []))
-    return []
+    result = claude_json(api_key, model_name, MOMENTS_SYSTEM_PROMPT, prompt, MomentList)
+    return [m.model_dump() for m in result.moments]
 
 
 def _heuristic_moments(
