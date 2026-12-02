@@ -15,6 +15,7 @@ import uuid
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 from sse_starlette.sse import EventSourceResponse
@@ -1036,3 +1037,25 @@ def serve_media(
             safe += target.suffix
         return FileResponse(target, filename=safe)
     return FileResponse(target)
+
+
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+
+
+class _FrontendFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.headers.get("content-type", "").startswith("text/html"):
+            response.headers["Cache-Control"] = "no-cache"  # a new build must show up on the next visit
+        return response
+
+
+def mount_frontend(target_app: FastAPI, dist: Path) -> bool:
+    """Serve the built UI (npm run build) at /, so one port runs everything. Call after all API routes."""
+    if not (dist / "index.html").is_file():
+        return False
+    target_app.mount("/", _FrontendFiles(directory=dist, html=True), name="frontend")
+    return True
+
+
+mount_frontend(app, FRONTEND_DIST)

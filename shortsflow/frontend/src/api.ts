@@ -13,7 +13,10 @@ import type {
 
 export type ReframeLayout = 'single' | 'gaming' | 'split' | 'fit' | 'manual';
 
-export const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:8010';
+// The built app is served by the backend itself, so it uses its own address ('') and works from any
+// device. The dev server (port 3010) talks to the backend on port 8010.
+export const API_BASE: string =
+  import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8010' : '');
 
 /**
  * Throw an Error carrying the backend's message. FastAPI sends `detail` as a string for HTTPException

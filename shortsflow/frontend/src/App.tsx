@@ -16,6 +16,7 @@ import { ExportModal } from './components/ExportModal';
 import { Header } from './components/Header';
 import { InspectorView } from './components/InspectorView';
 import { LibraryView } from './components/LibraryView';
+import { MobileNav } from './components/MobileNav';
 import { PresetsModal } from './components/PresetsModal';
 import { ResultsView } from './components/ResultsView';
 import { Sidebar } from './components/Sidebar';
@@ -184,6 +185,12 @@ export default function App() {
     }, 600);
   };
 
+  // Each screen opens at its top, not at the scroll position of the previous one.
+  // Braces matter: newer browsers return a Promise from scrollTo, which React would treat as a cleanup.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeTab]);
+
   const editorOpen = activeTab === 'inspector' && activeClip !== null;
   const totalClips = jobs.reduce((acc, j) => acc + j.clips.length, 0);
 
@@ -204,12 +211,11 @@ export default function App() {
         activeJobTitle={activeJobTitle}
         health={health}
         onNewJob={() => setActiveTab('create')}
-        onSelectTab={(t) => setActiveTab(t)}
         onOpenPresets={editorOpen ? () => setPresetsOpen(true) : undefined}
         onOpenExport={editorOpen ? () => setExportOpen(true) : undefined}
       />
 
-      <main className="lg:pl-60 pt-16">
+      <main className="lg:pl-60 pt-16 pb-20 lg:pb-0">
         <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
           {activeTab === 'create' && (
             <CreateView
@@ -319,6 +325,8 @@ export default function App() {
         </div>
       </main>
 
+      <MobileNav activeTab={activeTab} onSelectTab={setActiveTab} />
+
       {/* Global Presets Modal */}
       {presetsOpen && (
         <PresetsModal
@@ -342,7 +350,7 @@ export default function App() {
 
       {/* Floating Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-2 rounded-xl bg-surface-container-high px-4 py-3 text-sm font-medium text-on-surface shadow-2xl ring-1 ring-primary/40 backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-200">
+        <div className="fixed bottom-20 right-4 lg:bottom-6 lg:right-6 z-50 flex items-center gap-2 rounded-xl bg-surface-container-high px-4 py-3 text-sm font-medium text-on-surface shadow-2xl ring-1 ring-primary/40 backdrop-blur-md animate-in fade-in slide-in-from-bottom-2 duration-200">
           <CheckCircle2 className="h-4 w-4 text-tertiary shrink-0" />
           <span>{toastMessage}</span>
         </div>

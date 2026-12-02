@@ -8,7 +8,6 @@ interface HeaderProps {
   activeJobTitle?: string;
   health: HealthInfo | null;
   onNewJob: () => void;
-  onSelectTab: (tab: NavTab) => void;
   onOpenPresets?: () => void;
   onOpenExport?: () => void;
 }
@@ -28,7 +27,6 @@ export const Header: React.FC<HeaderProps> = ({
   activeJobTitle,
   health,
   onNewJob,
-  onSelectTab,
   onOpenPresets,
   onOpenExport,
 }) => {
@@ -82,24 +80,10 @@ export const Header: React.FC<HeaderProps> = ({
             Export
           </button>
         )}
-        <div className="flex items-center gap-1 overflow-x-auto lg:hidden">
-          {(['create', 'results', 'inspector', 'library', 'brandkit', 'calendar', 'autopilot'] as const).map((t) => (
-            <button
-              key={t}
-              type="button"
-              onClick={() => onSelectTab(t)}
-              className={`px-2 py-1 rounded text-[11px] capitalize ${
-                activeTab === t ? 'bg-surface-container text-primary' : 'text-outline'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
         <button
           type="button"
           onClick={onNewJob}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-primary-container px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 transition cursor-pointer"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-primary-container px-3.5 py-2 text-xs font-semibold text-white hover:brightness-110 transition cursor-pointer"
         >
           <Plus className="h-3.5 w-3.5" />
           New Video

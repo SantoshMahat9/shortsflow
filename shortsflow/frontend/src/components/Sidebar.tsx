@@ -22,14 +22,15 @@ interface SidebarProps {
   onOpenExport?: () => void;
 }
 
-const NAV_ITEMS: { id: NavTab; label: string; icon: typeof Sparkles }[] = [
-  { id: 'create', label: 'Create', icon: Sparkles },
-  { id: 'results', label: 'Clip Studio', icon: Film },
-  { id: 'inspector', label: 'Editor', icon: SlidersHorizontal },
-  { id: 'library', label: 'Projects', icon: FolderKanban },
-  { id: 'brandkit', label: 'Brand Kit', icon: Palette },
-  { id: 'calendar', label: 'YouTube Schedule', icon: CalendarDays },
-  { id: 'autopilot', label: 'Autopilot', icon: Zap },
+/** `short` is the label in the phone menu (MobileNav). */
+export const NAV_ITEMS: { id: NavTab; label: string; short: string; icon: typeof Sparkles }[] = [
+  { id: 'create', label: 'Create', short: 'Create', icon: Sparkles },
+  { id: 'results', label: 'Clip Studio', short: 'Clips', icon: Film },
+  { id: 'inspector', label: 'Editor', short: 'Editor', icon: SlidersHorizontal },
+  { id: 'library', label: 'Projects', short: 'Projects', icon: FolderKanban },
+  { id: 'brandkit', label: 'Brand Kit', short: 'Brand', icon: Palette },
+  { id: 'calendar', label: 'YouTube Schedule', short: 'Schedule', icon: CalendarDays },
+  { id: 'autopilot', label: 'Autopilot', short: 'Autopilot', icon: Zap },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({

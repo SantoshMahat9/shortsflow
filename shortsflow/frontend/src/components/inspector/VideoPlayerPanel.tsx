@@ -100,15 +100,15 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
     : '';
 
   const aspectFrameClass: Record<AspectRatioMode, string> = {
-    '9:16': 'w-[300px] sm:w-[310px] h-[540px] sm:h-[550px] rounded-[2.5rem]',
-    '1:1': 'w-[340px] sm:w-[390px] h-[340px] sm:h-[390px] rounded-2xl',
+    '9:16': 'w-[270px] sm:w-[310px] h-[480px] sm:h-[550px] rounded-[2.5rem]',
+    '1:1': 'w-full max-w-[390px] aspect-square rounded-2xl',
     '16:9': 'w-full max-w-[480px] aspect-video rounded-2xl',
   };
 
   const renderViewport = (expanded = false) => (
     <div
       className={`relative bg-black p-2.5 shadow-[0_20px_60px_-15px_rgba(0,0,0,0.9),0_0_24px_rgba(124,58,237,0.16)] flex flex-col justify-between overflow-hidden transition-all duration-200 ${
-        expanded && clip.aspectRatio === '9:16' ? 'w-[360px] h-[640px] rounded-[2.5rem]' : aspectFrameClass[clip.aspectRatio]
+        expanded && clip.aspectRatio === '9:16' ? 'h-[min(640px,75vh)] aspect-[9/16] rounded-[2.5rem]' : aspectFrameClass[clip.aspectRatio]
       }`}
     >
       <div
@@ -260,7 +260,7 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
   return (
     <section
       aria-label="Vertical video studio player"
-      className="col-span-12 xl:col-span-5 flex flex-col items-center justify-between bg-[#1c1b1d] rounded-xl p-4 min-h-[640px] ring-1 ring-[#4a4455]/20"
+      className="order-first xl:order-none col-span-12 xl:col-span-5 flex flex-col items-center justify-between bg-[#1c1b1d] rounded-xl p-4 min-h-[640px] ring-1 ring-[#4a4455]/20"
     >
       {/* Top Canvas Overlay HUD Controls */}
       <div className="w-full flex flex-wrap items-center justify-between gap-2 pb-2">
@@ -314,7 +314,7 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
       )}
 
       {/* Playback Controller Dock */}
-      <div className="w-full bg-[#0e0e10] rounded-xl px-4 py-2.5 flex items-center justify-between gap-3 mt-2 ring-1 ring-[#4a4455]/25">
+      <div className="w-full bg-[#0e0e10] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 mt-2 ring-1 ring-[#4a4455]/25">
         <div className="flex items-center gap-1">
           <button
             type="button"

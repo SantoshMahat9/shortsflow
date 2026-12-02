@@ -20,6 +20,31 @@ Turn long-form videos into ready-to-publish 9:16 YouTube Shorts in minutes, revi
    ```
 3. Open **http://localhost:3010** (API docs at **http://localhost:8010/docs**).
 
+## Run on your own Windows PC (no Docker)
+After the first-time setup in the root README, double-click **`start-shortsflow.cmd`**. It builds the website and
+runs everything on **http://localhost:8010**. Keep its window open; closing it stops ShortsFlow.
+
+## Use it from your phone (private, with Tailscale)
+ShortsFlow has **no login of its own**, so never put it on the public internet. Tailscale makes it reachable only
+from devices signed in to your Tailscale network.
+
+1. Install [Tailscale](https://tailscale.com/download) on the PC and the phone, and sign in to the **same account** on both.
+2. Start ShortsFlow with `start-shortsflow.cmd`.
+3. Once only, in PowerShell on the PC:
+   ```powershell
+   & "$env:ProgramFiles\Tailscale	ailscale.exe" serve --bg 8010
+   ```
+   If it prints a link, open it, turn on HTTPS for your network, and run the command again. HTTPS publishes the
+   PC's name and your network's `.ts.net` name in public certificate logs, so rename the PC in Tailscale first if
+   its name is personal. The app itself stays private.
+4. Open the `https://<pc-name>.<network>.ts.net` address it prints on your phone, with Tailscale connected.
+
+- `tailscale serve` is private. **Do not use `tailscale funnel`**: it makes the app public, with no login.
+- Everyone on your Tailscale network can use the app, so do not invite people or share this PC unless you want that.
+- The PC must be on, awake, online, and running ShortsFlow.
+- Connect YouTube on the PC at http://localhost:8010, because Google's redirect address is `localhost`.
+- To stop sharing: `& "$env:ProgramFiles\Tailscale	ailscale.exe" serve reset` (this clears all `serve` settings on the PC).
+
 ## YouTube Data API v3 OAuth Setup
 1. In Google Cloud Console, enable **YouTube Data API v3**.
 2. Create an OAuth 2.0 Web Client ID with redirect URI:

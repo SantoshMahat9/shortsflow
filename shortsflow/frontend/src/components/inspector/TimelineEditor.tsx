@@ -206,7 +206,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerLeave={handlePointerUp}
-          style={{ minWidth: `${zoom}%` }}
+          style={{ minWidth: `max(760px, ${zoom}%)` }} // phones scroll the timeline sideways
           className="relative w-full bg-[#0e0e10] rounded-xl p-3 flex flex-col gap-2 select-none cursor-pointer"
         >
           {/* Timecode Ruler */}
@@ -268,7 +268,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                     draggingTrimRef.current = 'start';
                   }}
                   title="Drag to trim start"
-                  className="absolute left-0 top-0 bottom-0 w-2 bg-[#d2bbff] cursor-ew-resize flex items-center justify-center z-20"
+                  className="absolute left-0 top-0 bottom-0 w-3 touch-none bg-[#d2bbff] cursor-ew-resize flex items-center justify-center z-20"
                 >
                   <div className="w-0.5 h-4 bg-[#0e0e10] rounded-full" />
                 </div>
@@ -280,7 +280,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                     draggingTrimRef.current = 'end';
                   }}
                   title="Drag to trim end"
-                  className="absolute right-0 top-0 bottom-0 w-2 bg-[#d2bbff] cursor-ew-resize flex items-center justify-center z-20"
+                  className="absolute right-0 top-0 bottom-0 w-3 touch-none bg-[#d2bbff] cursor-ew-resize flex items-center justify-center z-20"
                 >
                   <div className="w-0.5 h-4 bg-[#0e0e10] rounded-full" />
                 </div>

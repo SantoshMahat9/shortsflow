@@ -406,7 +406,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
           </button>
 
           {/* Clip Switcher */}
-          <div className="flex items-center gap-1 p-1 bg-[#0e0e10] rounded-lg relative">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#0e0e10] rounded-lg relative">
             <span className="font-mono text-[11px] text-[#958da1] px-2 uppercase tracking-wider">
               Clips
             </span>
@@ -473,7 +473,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
         </div>
 
         {/* Undo / Redo & Save Controls */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onClick={handleUndo}

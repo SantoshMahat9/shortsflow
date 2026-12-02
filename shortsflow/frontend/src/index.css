@@ -51,3 +51,8 @@
   background: #353437;
   border-radius: 9999px;
 }
+
+/* Keep scrolled-to and focused controls clear of the fixed header and the phone menu. */
+html {
+  scroll-padding: 5rem 0 6rem;
+}
