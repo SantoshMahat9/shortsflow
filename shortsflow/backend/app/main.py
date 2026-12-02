@@ -784,7 +784,7 @@ def clip_custom_moment(
 
     try:
         rerender_clip_with_template(
-            db=db, settings=settings, clip=new_clip, job=job, include_hook_banner=True,
+            db=db, settings=settings, clip=new_clip, job=job,
             subtitle_mode=job.subtitle_mode or "generate",
             reframe_mode=job.reframe_mode or "single",
         )

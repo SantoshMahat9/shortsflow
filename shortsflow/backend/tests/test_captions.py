@@ -16,11 +16,12 @@ def test_build_ass_subtitles_all_templates(template):
         clip_end_sec=25.0,
         hook_title="STOP MAKING THIS MISTAKE",
         template=template,
+        include_hook_banner=True,
     )
     assert "[Script Info]" in ass
     assert "Style: Caption," in ass
     assert "Style: HookBanner," in ass
-    assert "STOP MAKING THIS MISTAKE" in ass.upper()
+    assert "STOP MAKING THIS MISTAKE" in ass.upper().replace(chr(92) + "N", " ")  # long titles wrap onto two lines
     assert "0:00:00.00,0:00:03.00,HookBanner" in ass
     assert "\\fscx110\\fscy110" in ass
 

@@ -136,6 +136,80 @@ def apply_brand_kit(preset: CaptionPreset, brand: dict | None) -> CaptionPreset:
     return replace(preset, **changes) if changes else preset
 
 
+CAPTION_SIDE_MARGIN = 70  # MarginL/MarginR of the Caption style
+_FONT_DIRS = [Path("C:/Windows/Fonts"), Path("/usr/share/fonts"), Path("/usr/local/share/fonts"),
+              Path("/Library/Fonts"), Path.home() / ".fonts"]
+# Bold faces of the fonts the app offers, since captions are rendered bold.
+_FONT_FILES = {
+    "dejavu sans": ["DejaVuSans-Bold.ttf"],
+    "arial black": ["ariblk.ttf", "Arial Black.ttf"],
+    "impact": ["impact.ttf", "Impact.ttf"],
+    "segoe ui black": ["seguibl.ttf"],
+    "bahnschrift": ["bahnschrift.ttf"],
+    "verdana": ["verdanab.ttf", "Verdana Bold.ttf"],
+    "trebuchet ms": ["trebucbd.ttf", "Trebuchet MS Bold.ttf"],
+}
+
+
+@lru_cache(maxsize=32)
+def _caption_font(name: str, size: int):
+    """The installed font file for a caption font (template font if unknown), or None to estimate widths."""
+    try:
+        from PIL import ImageFont
+    except ImportError:
+        return None
+    for file_name in _FONT_FILES.get(name.lower(), []) + _FONT_FILES["dejavu sans"]:
+        for folder in _FONT_DIRS:
+            if not folder.is_dir():
+                continue
+            hit = folder / file_name
+            if not hit.is_file():
+                hit = next(folder.rglob(file_name), None)
+            if hit is not None:
+                try:
+                    return ImageFont.truetype(str(hit), size)
+                except OSError:
+                    continue
+    return None
+
+
+def _text_width(text: str, font_name: str, size: int) -> float:
+    font = _caption_font(font_name, size)
+    if font is None:
+        return 0.68 * size * len(text)  # wide bold caps; errs on the side of wrapping
+    return float(font.getlength(text))
+
+
+def fit_caption_lines(
+    tokens: list[str], font_name: str, size: int, max_width: float, outline: int = 0, max_lines: int = 2
+) -> tuple[list[list[int]], float]:
+    """
+    Fit caption words into the frame: one line if it fits, else the most even split over up to
+    `max_lines` lines, then shrink the font if even that is too wide (e.g. one very long word).
+    Leaves room for the outline and for the active word, which is drawn 10% larger.
+    Returns (word indexes per line, font scale 0.55..1).
+    """
+    if not tokens:
+        return [], 1.0
+    widths = [_text_width(t, font_name, size) for t in tokens]
+    space = _text_width(" ", font_name, size) or 0.3 * size
+    budget = max(1.0, max_width - 2 * outline - 0.1 * max(widths))
+
+    def line_width(a: int, b: int) -> float:
+        return sum(widths[a:b]) + space * (b - a - 1)
+
+    n = len(tokens)
+    best: tuple[float, list[list[int]]] = (line_width(0, n), [list(range(n))])
+    if best[0] > budget and n > 1 and max_lines > 1:
+        for cut in range(1, n):  # two lines: pick the break that makes the longer line shortest
+            widest = max(line_width(0, cut), line_width(cut, n))
+            if widest < best[0]:
+                best = (widest, [list(range(cut)), list(range(cut, n))])
+    widest, lines = best
+    scale = 1.0 if widest <= budget else max(0.55, budget / widest)
+    return lines, scale
+
+
 def _fmt_ass_time(sec: float) -> str:
     # Round to whole centiseconds first so 59.996s becomes 0:01:00.00, never the invalid 0:00:60.00.
     cs = int(round(max(0.0, float(sec)) * 100))
@@ -404,7 +478,7 @@ def build_ass_subtitles(
     hook_title: str = "",
     template: str = "hormozi",
     subtitle_mode: str = "generate",
-    include_hook_banner: bool = True,
+    include_hook_banner: bool = False,
     play_res_x: int = 1080,
     play_res_y: int = 1920,
     brand: dict | None = None,
@@ -479,12 +553,18 @@ def build_ass_subtitles(
         # Keep the source's own captions: only the watermark is burned in.
         return header + "\n" + "\n".join(events) + "\n"
 
-    # Optional top hook banner
+    max_width = play_res_x - 2 * CAPTION_SIDE_MARGIN
+
+    # Optional top hook banner (wrapped and shrunk like captions, so it never runs off the frame)
     if has_banner:
         hook_dur = min(3.0, max(1.0, clip_end_sec - clip_start_sec))
-        hook_text = _escape_ass(clean_hook.upper() if preset.uppercase else clean_hook)
+        hook_words = (clean_hook.upper() if preset.uppercase else clean_hook).split()
+        lines, scale = fit_caption_lines(hook_words, preset.font_name, 64, max_width, outline=18)
+        size_tag = f"\\fscx{round(100 * scale)}\\fscy{round(100 * scale)}" if scale < 1 else ""
+        hook_text = "\\N".join(" ".join(_escape_ass(hook_words[i]) for i in line) for line in lines)
         events.append(
-            f"Dialogue: 1,{_fmt_ass_time(0.0)},{_fmt_ass_time(hook_dur)},HookBanner,,0,0,0,,{{\\fad(120,180)}}{hook_text}"
+            f"Dialogue: 1,{_fmt_ass_time(0.0)},{_fmt_ass_time(hook_dur)},HookBanner,,0,0,0,,"
+            f"{{\\fad(120,180){size_tag}}}{hook_text}"
         )
 
     # Filter & normalize words relative to clip start
@@ -500,23 +580,31 @@ def build_ass_subtitles(
     ]
 
     for grp in group_words_for_captions(rel_words):
+        texts = [tok["word"].upper() if preset.uppercase else tok["word"] for tok in grp]
+        lines, scale = fit_caption_lines(texts, preset.font_name, preset.font_size, max_width, outline=preset.outline)
+        pct = round(100 * scale)
+        base = f"\\fscx{pct}\\fscy{pct}" if pct < 100 else ""
+        big = f"\\fscx{round(110 * scale)}\\fscy{round(110 * scale)}"
         for active_idx, active_w in enumerate(grp):
             ev_start = active_w["start"]
             ev_end = grp[active_idx + 1]["start"] if active_idx + 1 < len(grp) else active_w["end"]
             ev_end = max(ev_start + 0.06, ev_end)
 
             styled_tokens: list[str] = []
+            reset = f"{{\\rCaption{base}}}"  # \\r also resets the scale, so put it back
             for idx, tok in enumerate(grp):
-                txt = _escape_ass(tok["word"].upper() if preset.uppercase else tok["word"])
+                txt = _escape_ass(texts[idx])
                 if idx == active_idx:
                     color = tok["color"] or preset.highlight_ass
-                    styled_tokens.append(f"{{\\c{color}\\fscx110\\fscy110}}{txt}{{\\rCaption}}")
+                    styled_tokens.append(f"{{\\c{color}{big}}}{txt}{reset}")
                 elif tok["color"]:
-                    styled_tokens.append(f"{{\\c{tok['color']}}}{txt}{{\\rCaption}}")
+                    styled_tokens.append(f"{{\\c{tok['color']}}}{txt}{reset}")
                 else:
                     styled_tokens.append(txt)
 
-            line_text = " ".join(styled_tokens)
+            line_text = (f"{{{base}}}" if base else "") + "\\N".join(
+                " ".join(styled_tokens[i] for i in line) for line in lines
+            )
             events.append(
                 f"Dialogue: 0,{_fmt_ass_time(ev_start)},{_fmt_ass_time(ev_end)},Caption,,0,0,0,,{line_text}"
             )
