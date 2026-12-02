@@ -28,6 +28,7 @@ class ClipUpdate(BaseModel):
     title: str | None = None
     description: str | None = None
     hashtags: list[str] | None = None
+    tags: list[str] | None = None
     hook_title: str | None = None
     caption_template: CaptionTemplateId | None = None
     approved: bool | None = None
@@ -125,6 +126,8 @@ class ClipOut(BaseModel):
     title: str
     description: str
     hashtags: list[str]
+    tags: list[str] | None = None
+    seo: dict | None = None
     reason: str
     caption_template: str
     words: list[dict] = Field(default_factory=list)
@@ -247,6 +250,16 @@ class JobOut(BaseModel):
     clips: list[ClipOut] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
+
+
+class SeoSuggestions(BaseModel):
+    titles: list[str]
+    description: str
+    tags: list[str]
+    hashtags: list[str]
+    source: Literal["claude", "basic"]
+    note: str | None = None
+    generated_at: str
 
 
 class MomentSearchRequest(BaseModel):

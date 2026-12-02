@@ -54,6 +54,10 @@ def init_db(target_engine=None) -> None:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN editor_state JSON"))
             if "render_note" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN render_note TEXT"))
+            if "tags" not in clip_cols:
+                conn.execute(text("ALTER TABLE clips ADD COLUMN tags JSON DEFAULT '[]'"))
+            if "seo" not in clip_cols:
+                conn.execute(text("ALTER TABLE clips ADD COLUMN seo JSON"))
             settings_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(automation_settings)")).fetchall()}
             if "brand_kit" not in settings_cols:
                 conn.execute(text("ALTER TABLE automation_settings ADD COLUMN brand_kit JSON"))

@@ -127,6 +127,8 @@ class Clip(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
     hashtags: Mapped[list] = mapped_column(JSON, default=list)
+    tags: Mapped[list] = mapped_column(JSON, default=list)  # YouTube search tags (separate from hashtags)
+    seo: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # last SEO suggestions (services/seo.py)
     reason: Mapped[str] = mapped_column(Text, default="")
     caption_template: Mapped[str] = mapped_column(String(32), default="hormozi")
     words: Mapped[list] = mapped_column(JSON, default=list)

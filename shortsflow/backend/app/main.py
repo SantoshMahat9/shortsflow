@@ -51,6 +51,7 @@ from app.schemas import (
     MomentSearchRequest,
     MomentSearchResponse,
     SaveEditorStateRequest,
+    SeoSuggestions,
     ScheduleClipRequest,
     SilenceDetectResponse,
     SilenceInterval,
@@ -61,6 +62,7 @@ from app.schemas import (
 )
 from app.services.autopilot import scan_watch_folder
 from app.services.search import search_transcript_moments, warm_up_embedder
+from app.services.seo import clean_tags, generate_seo
 from app.services.silence import detect_silence_intervals
 from app.services.youtube import (
     build_oauth_flow,
@@ -337,6 +339,8 @@ def update_clip(clip_id: str, payload: ClipUpdate, db: Session = Depends(get_db)
         val = getattr(payload, field)
         if val is not None:
             setattr(clip, field, val)
+    if payload.tags is not None:
+        clip.tags = clean_tags(payload.tags)
     if payload.approved is True and clip.status == "READY":
         clip.status = "APPROVED"
     elif payload.approved is False and clip.status == "APPROVED":
@@ -344,6 +348,31 @@ def update_clip(clip_id: str, payload: ClipUpdate, db: Session = Depends(get_db)
     db.commit()
     db.refresh(clip)
     return ClipOut.model_validate(clip)
+
+
+@app.post("/api/clips/{clip_id}/seo", response_model=SeoSuggestions)
+def suggest_clip_seo(
+    clip_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> SeoSuggestions:
+    """Write title options, a description, tags and hashtags for the clip. Nothing is applied until saved."""
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    job = db.get(Job, clip.job_id)
+    text_ = " ".join(str(w.get("word", "")).strip() for w in (clip.words or [])).strip()
+    try:
+        result = generate_seo(
+            clip_text=text_, video_title=(job.title if job else "") or "", current_title=clip.title,
+            reason=clip.reason, language=(job.language if job else "en") or "en",
+            api_key=settings.ANTHROPIC_API_KEY, model=settings.CLAUDE_MODEL,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    clip.seo = result
+    db.commit()
+    return SeoSuggestions(**result)
 
 
 @app.post("/api/clips/{clip_id}/rerender", response_model=ClipOut)

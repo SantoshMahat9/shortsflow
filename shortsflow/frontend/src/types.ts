@@ -17,6 +17,10 @@ export interface ClipRecord {
   title: string;
   description: string;
   hashtags: string[];
+  /** YouTube search tags (separate from hashtags). */
+  tags?: string[] | null;
+  /** Last SEO suggestions written for the clip. */
+  seo?: SeoSuggestions | null;
   reason: string;
   caption_template: CaptionTemplateId;
   words?: Array<{ id?: string; word?: string; text?: string; start: number; end: number; isFiller?: boolean; highlight?: string | null; isHookWord?: boolean; emoji?: string }>;
@@ -33,6 +37,17 @@ export interface ClipRecord {
   publish_status: string | null;
   publish_error?: string | null;
   created_at: string;
+}
+
+export interface SeoSuggestions {
+  titles: string[];
+  description: string;
+  tags: string[];
+  hashtags: string[];
+  /** claude = written by Claude; basic = made from the clip's own words. */
+  source: 'claude' | 'basic';
+  note?: string | null;
+  generated_at: string;
 }
 
 export interface JobRecord {

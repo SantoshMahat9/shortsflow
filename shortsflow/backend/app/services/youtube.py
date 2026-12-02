@@ -124,6 +124,20 @@ def get_youtube_connection_status(db: Session, settings: Settings) -> dict:
     }
 
 
+def build_youtube_metadata(clip: Clip) -> tuple[str, str, list[str]]:
+    """Title, description and tags within YouTube's limits (100 chars, 5000 chars, 500 chars of tags)."""
+    from app.services.seo import clean_hashtags, clean_tags
+
+    title = " ".join((clip.title or "ShortsFlow Clip").split())
+    if "#shorts" not in title.lower() and len(title) + 8 <= 100:
+        title = f"{title} #Shorts"  # only when it fits: never cut the real title to make room
+    title = title[:100]
+    hashtags = clean_hashtags(list(clip.hashtags or []), limit=6)
+    description = f"{(clip.description or '').strip()}\n\n{' '.join(hashtags)}".strip()[:5000]
+    tags = clean_tags(list(clip.tags or []) + [h.lstrip("#") for h in hashtags])
+    return title, description, tags
+
+
 def upload_short_to_youtube(
     db: Session,
     settings: Settings,
@@ -154,16 +168,7 @@ def upload_short_to_youtube(
 
     youtube = build("youtube", "v3", credentials=creds)
 
-    title = (clip.title or "ShortsFlow Clip").strip()
-    if "#shorts" not in title.lower():
-        title = f"{title[:88]} #Shorts"
-
-    tags = [t.lstrip("#") for t in (clip.hashtags or []) if str(t).strip()]
-    if "Shorts" not in tags:
-        tags.insert(0, "Shorts")
-
-    desc_tags = " ".join(f"#{t}" for t in tags[:6])
-    description = f"{(clip.description or '').strip()}\n\n{desc_tags}".strip()
+    title, description, tags = build_youtube_metadata(clip)
 
     # YouTube rejects a publishAt in the past; anything due within 2 minutes is published right away.
     if publish_at is not None:
@@ -182,9 +187,9 @@ def upload_short_to_youtube(
 
     body = {
         "snippet": {
-            "title": title[:100],
-            "description": description[:4500],
-            "tags": tags[:15],
+            "title": title,
+            "description": description,
+            "tags": tags,
             "categoryId": "22",
         },
         "status": status_body,

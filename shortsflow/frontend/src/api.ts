@@ -7,6 +7,7 @@ import type {
   HealthInfo,
   JobRecord,
   MomentSearchResponse,
+  SeoSuggestions,
   SubtitleMode,
   YouTubeStatus,
 } from './types';
@@ -133,7 +134,7 @@ export async function retryJob(jobId: string): Promise<JobRecord> {
 
 export async function updateClip(
   clipId: string,
-  patch: Partial<Pick<ClipRecord, 'title' | 'description' | 'hashtags' | 'hook_title' | 'caption_template' | 'approved'>>
+  patch: Partial<Pick<ClipRecord, 'title' | 'description' | 'hashtags' | 'tags' | 'hook_title' | 'caption_template' | 'approved'>>
 ): Promise<ClipRecord> {
   const res = await fetch(`${API_BASE}/api/clips/${clipId}`, {
     method: 'PATCH',
@@ -141,6 +142,13 @@ export async function updateClip(
     body: JSON.stringify(patch),
   });
   if (!res.ok) await throwApiError(res, 'Failed to update clip');
+  return res.json();
+}
+
+/** Title options, description, tags and hashtags for a clip (saved as suggestions, not applied). */
+export async function suggestClipSeo(clipId: string): Promise<SeoSuggestions> {
+  const res = await fetch(`${API_BASE}/api/clips/${clipId}/seo`, { method: 'POST' });
+  if (!res.ok) await throwApiError(res, 'Could not write SEO');
   return res.json();
 }
 

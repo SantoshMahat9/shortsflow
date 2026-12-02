@@ -17,7 +17,9 @@ import {
   Trash2,
   X,
   Scissors,
+  Wand2,
 } from 'lucide-react';
+import { parseTags, SeoPanel, tagsCharCount } from './SeoPanel';
 import {
   API_BASE,
   clipCustomMoment,
@@ -610,6 +612,8 @@ const ClipCard: React.FC<{
   const [title, setTitle] = useState(clip.title);
   const [description, setDescription] = useState(clip.description);
   const [hashtagsText, setHashtagsText] = useState((clip.hashtags || []).join(' '));
+  const [tagsText, setTagsText] = useState((clip.tags || []).join(', '));
+  const [seoOpen, setSeoOpen] = useState(false);
   const [template, setTemplate] = useState<CaptionTemplateId>(clip.caption_template);
   const [layout, setLayout] = useState<ReframeLayout>(jobLayout);
   const [captionMode, setCaptionMode] = useState<SubtitleMode>(jobSubtitleMode === 'original' ? 'original' : 'replace');
@@ -635,7 +639,7 @@ const ClipCard: React.FC<{
   const downloadName = `${(title || 'shortsflow-clip').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'clip'}.mp4`;
 
   const handleCopyMeta = async () => {
-    const text = [title, '', description, '', hashtagsText].join('\n').trim();
+    const text = [title, '', description, '', hashtagsText, '', tagsText ? `Tags: ${tagsText}` : ''].join('\n').trim();
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
@@ -650,6 +654,7 @@ const ClipCard: React.FC<{
     title !== clip.title ||
     description !== clip.description ||
     hashtagsText !== (clip.hashtags || []).join(' ') ||
+    tagsText !== (clip.tags || []).join(', ') ||
     template !== clip.caption_template;
 
   const persistMeta = async () => {
@@ -663,8 +668,10 @@ const ClipCard: React.FC<{
       title,
       description,
       hashtags: tags,
+      tags: parseTags(tagsText),
       caption_template: template,
     });
+    setTagsText((updated.tags || []).join(', '));
     onChanged(updated);
   };
 
@@ -774,6 +781,41 @@ const ClipCard: React.FC<{
             onChange={(e) => setHashtagsText(e.target.value)}
             className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 font-code text-[11px] text-primary focus:border-primary focus:outline-none"
           />
+          <div>
+            <input
+              type="text"
+              value={tagsText}
+              onChange={(e) => setTagsText(e.target.value)}
+              placeholder="YouTube tags, separated by commas"
+              aria-label="YouTube tags"
+              className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 text-[11px] text-on-surface-variant focus:border-primary focus:outline-none"
+            />
+            {tagsCharCount(parseTags(tagsText)) > 500 && (
+              <span className="text-[10px] text-red-300">
+                Tags are over YouTube's 500-character limit; extra tags are dropped when saving.
+              </span>
+            )}
+          </div>
+          {seoOpen ? (
+            <SeoPanel
+              clipId={clip.id}
+              saved={clip.seo}
+              onUseTitle={setTitle}
+              onUseDescription={setDescription}
+              onUseTags={(t) => setTagsText(t.join(', '))}
+              onUseHashtags={(h) => setHashtagsText(h.join(' '))}
+              onClose={() => setSeoOpen(false)}
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSeoOpen(true)}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary/35 bg-primary-container/15 py-1.5 text-xs font-semibold text-primary hover:bg-primary-container hover:text-white cursor-pointer"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+              SEO: viral titles, description & tags
+            </button>
+          )}
           <div className="flex flex-wrap items-center gap-2">
             <select
               value={template}
