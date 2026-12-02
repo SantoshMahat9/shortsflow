@@ -448,7 +448,10 @@ def render_clips_parallel(
     if not render_tasks:
         return []
 
-    workers = max_workers or min(len(render_tasks), max(2, min(4, os.cpu_count() or 2)))
+    from app.config import get_settings
+
+    workers = max_workers or get_settings().RENDER_WORKERS or min(len(render_tasks), max(2, min(4, os.cpu_count() or 2)))
+    workers = max(1, min(workers, len(render_tasks)))
     results: list[dict] = []
 
     def _run_one(task: dict) -> dict:

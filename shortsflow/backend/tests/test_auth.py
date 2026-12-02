@@ -180,3 +180,15 @@ def test_reset_command_removes_the_password(capsys):
         assert db.get(AppAuth, 1).password_hash is None
         auth.load_state(db, get_settings())
     assert _client(local=False).get("/api/auth/status").json()["password_set"] is False
+
+
+def test_lockout_cannot_be_dodged_by_inventing_addresses():
+    """Behind Render/Tailscale only the last X-Forwarded-For entry is real; earlier ones are client-made."""
+    _setup(_client())
+    for i in range(auth.MAX_FAILURES):
+        spoofer = _client(local=False, **{"X-Forwarded-For": f"10.0.0.{i}, 203.0.113.7"})
+        assert spoofer.post("/api/auth/login", json={"password": "guess guess"}).status_code == 401
+    again = _client(local=False, **{"X-Forwarded-For": "10.9.9.9, 203.0.113.7"})
+    assert again.post("/api/auth/login", json={"password": PASSWORD}).status_code == 429
+    other = _client(local=False, **{"X-Forwarded-For": "198.51.100.4"})
+    assert other.post("/api/auth/login", json={"password": PASSWORD}).status_code == 200

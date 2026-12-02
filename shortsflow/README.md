@@ -32,6 +32,26 @@ ShortsFlow asks for a password before it shows anything.
   and create a new one at http://localhost:8010. Videos and settings are kept.
 - 5 wrong passwords lock that device out for 10 minutes.
 
+## Deploy on Render (website + backend in one service)
+`render.yaml` (repository root) and `shortsflow/Dockerfile` run the website and the backend as **one** web
+service. Two separate services would break the login: browsers treat two `onrender.com` addresses as
+different sites and do not share the login cookie.
+
+1. Render dashboard: **New > Blueprint**, pick this GitHub repository, then **Apply**.
+2. When asked, fill in `APP_PASSWORD` (your login password, 8+ characters) and `GROQ_API_KEY`
+   (free, console.groq.com). `ANTHROPIC_API_KEY` is optional (paid). `SESSION_SECRET` is generated.
+3. Wait for the first build (several minutes), then open the `https://...onrender.com` address and log in.
+
+Notes:
+- The Blueprint uses a paid plan (1 CPU / 2 GB) with a 10 GB disk at `/var/data`. Render shows the price
+  before you apply. The free plan has 512 MB of memory (too little for rendering) and no disk, so every
+  restart would delete all videos and the database.
+- Every push to `main` redeploys automatically.
+- Caption fonts on the server are DejaVu; Windows fonts such as Impact or Arial Black fall back to it.
+- YouTube often blocks downloads from cloud servers, so "Owned URL Import" may fail there; upload the file.
+- YouTube connect needs `GOOGLE_REDIRECT_URI=https://<your-app>.onrender.com/api/youtube/oauth/callback`
+  (set it in Render and in Google Cloud).
+
 ## Run on your own Windows PC (no Docker)
 After the first-time setup in the root README, double-click **`start-shortsflow.cmd`**. It builds the website and
 runs everything on **http://localhost:8010**. Keep its window open; closing it stops ShortsFlow.

@@ -242,3 +242,36 @@ def test_delete_clip_removes_studio_exports(tmp_path):
         db.commit()
         delete_clip("c1", db=db, settings=settings)
     assert sorted(p.name for p in d.iterdir()) == ["c2.mp4"]
+
+
+def test_render_workers_setting_limits_parallel_renders(monkeypatch):
+    """RENDER_WORKERS=1 (small cloud servers) renders one clip at a time."""
+    import threading
+    import time
+
+    from app.config import get_settings
+    from app.pipeline import render
+
+    running, peak = [0], [0]
+    lock = threading.Lock()
+
+    def fake_render(**kwargs):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.05)
+        with lock:
+            running[0] -= 1
+        return kwargs["output_mp4"], None
+
+    monkeypatch.setattr(render, "render_single_clip", fake_render)
+    tasks = [{"clip_id": str(i), "source_video": "s", "start_sec": 0, "end_sec": 1, "crop_filter": "", "ass_content": "",
+              "output_mp4": f"{i}.mp4", "thumb_jpg": f"{i}.jpg", "work_dir": "w"} for i in range(4)]
+    monkeypatch.setenv("RENDER_WORKERS", "1")
+    get_settings.cache_clear()
+    try:
+        render.render_clips_parallel(tasks)
+        assert peak[0] == 1
+    finally:
+        monkeypatch.delenv("RENDER_WORKERS")
+        get_settings.cache_clear()

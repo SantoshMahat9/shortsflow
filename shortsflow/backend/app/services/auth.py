@@ -168,9 +168,14 @@ def is_direct_local(scope) -> bool:
 
 
 def client_key(scope) -> str:
+    """
+    Who is trying passwords, for the lockout. Behind a proxy, the last X-Forwarded-For entry is the address
+    the proxy itself saw; earlier entries are whatever the client sent, so using them would let anyone dodge
+    the lockout by inventing a new address for every guess.
+    """
     headers = _headers(scope)
-    forwarded = headers.get(b"x-forwarded-for", b"").decode("latin-1").split(",")[0].strip()
-    return forwarded or (scope.get("client") or ("unknown", 0))[0]
+    forwarded = [p.strip() for p in headers.get(b"x-forwarded-for", b"").decode("latin-1").split(",") if p.strip()]
+    return forwarded[-1] if forwarded else (scope.get("client") or ("unknown", 0))[0]
 
 
 def is_https(scope) -> bool:
