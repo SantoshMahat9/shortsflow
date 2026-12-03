@@ -275,3 +275,31 @@ def test_render_workers_setting_limits_parallel_renders(monkeypatch):
     finally:
         monkeypatch.delenv("RENDER_WORKERS")
         get_settings.cache_clear()
+
+
+def test_low_memory_ffmpeg_renders_valid_clip(monkeypatch, sample_video, tmp_path):
+    """RENDER_WORKERS=1 caps FFmpeg threads and renders a valid 9:16 clip cleanly."""
+    from app.config import get_settings
+    from app.pipeline import render
+
+    monkeypatch.setenv("RENDER_WORKERS", "1")
+    get_settings.cache_clear()
+    try:
+        assert render._is_low_memory_mode() is True
+        crop = build_ffmpeg_crop_filter(1920, 1080, [(0.0, 0.5)], out_w=1080, out_h=1920)
+        mp4, jpg = render.render_single_clip(
+            source_video=sample_video,
+            start_sec=0.0,
+            end_sec=1.5,
+            crop_filter=crop,
+            ass_content="",
+            output_mp4=tmp_path / "lowmem.mp4",
+            thumb_jpg=tmp_path / "lowmem.jpg",
+            work_dir=tmp_path / "work",
+            clip_id="lowmem",
+        )
+        assert _probe(mp4) == (1080, 1920)
+        assert jpg is not None and jpg.exists()
+    finally:
+        monkeypatch.delenv("RENDER_WORKERS")
+        get_settings.cache_clear()

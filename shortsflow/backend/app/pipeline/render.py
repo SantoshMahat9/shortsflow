@@ -14,6 +14,26 @@ from app.services.sfx import generate_sfx_wav
 logger = logging.getLogger(__name__)
 
 
+def _is_low_memory_mode() -> bool:
+    """True on memory-constrained single-worker containers (RENDER_WORKERS=1)."""
+    from app.config import get_settings
+
+    return get_settings().RENDER_WORKERS == 1
+
+
+def _low_mem_x264_args() -> list[str]:
+    """Use single-threaded superfast x264 with bounded lookahead on 512MB containers."""
+    if _is_low_memory_mode():
+        return [
+            "-preset", "superfast",
+            "-crf", "24",
+            "-threads", "1",
+            "-x264-params", "rc-lookahead=10:sync-lookahead=0:threads=1",
+            "-pix_fmt", "yuv420p",
+        ]
+    return ["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"]
+
+
 @lru_cache
 def detect_fast_h264_encoder() -> str:
     """Auto-select h264_nvenc or h264_videotoolbox when usable, else libx264."""
@@ -152,10 +172,13 @@ def render_single_clip(
     else:
         vf = crop_filter
 
+    low_mem = _is_low_memory_mode()
+
     def _build_cmd(enc: str) -> list[str]:
         cmd = [
             ffmpeg_bin,
             "-y",
+            *(["-threads", "1", "-filter_threads", "1"] if low_mem else []),
             "-ss", f"{start_sec:.3f}",
             "-i", str(source_video),
             "-t", f"{duration:.3f}",
@@ -164,7 +187,7 @@ def render_single_clip(
             "-c:v", enc,
         ]
         if enc == "libx264":
-            cmd.extend(["-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p"])
+            cmd.extend(_low_mem_x264_args())
         elif enc == "h264_nvenc":
             cmd.extend(["-preset", "p2", "-cq", "23", "-pix_fmt", "yuv420p"])
         else:
@@ -370,10 +393,12 @@ def render_studio_clip(
         )
 
     # Build Final FFmpeg Command
+    low_mem = _is_low_memory_mode()
     encoder = detect_fast_h264_encoder()
     cmd = [
         ffmpeg_bin,
         "-y",
+        *(["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"] if low_mem else []),
         *inputs,
         "-t", f"{actual_dur:.3f}",
         "-filter_complex", ";".join(filter_complex_parts),
@@ -383,7 +408,7 @@ def render_studio_clip(
         "-c:v", encoder,
     ]
     if encoder == "libx264":
-        cmd.extend(["-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p"])
+        cmd.extend(_low_mem_x264_args())
     elif encoder == "h264_nvenc":
         cmd.extend(["-preset", "p2", "-cq", "22", "-pix_fmt", "yuv420p"])
     else:
@@ -397,6 +422,7 @@ def render_studio_clip(
         cmd_fallback = [
             ffmpeg_bin,
             "-y",
+            *(["-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1"] if low_mem else []),
             *inputs,
             "-t", f"{actual_dur:.3f}",
             "-filter_complex", ";".join(filter_complex_parts),
@@ -404,9 +430,7 @@ def render_studio_clip(
             "-map", cur_a,
             "-r", str(fps),
             "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", "22",
-            "-pix_fmt", "yuv420p",
+            *_low_mem_x264_args(),
             "-c:a", "aac",
             "-b:a", "192k",
             "-ar", "44100",

@@ -86,6 +86,7 @@ def _extract_frames_fast(
         frame_bytes = target_w * target_h * 3
         cmd = [
             ffmpeg_bin,
+            "-threads", "1",
             "-ss", f"{max(0.0, start_sec):.3f}",
             "-i", str(video_path),
             "-t", f"{max(0.5, duration):.3f}",
