@@ -38,14 +38,12 @@ service. Two separate services would break the login: browsers treat two `onrend
 different sites and do not share the login cookie.
 
 1. Render dashboard: **New > Blueprint**, pick this GitHub repository, then **Apply**.
-2. When asked, fill in `APP_PASSWORD` (your login password, 8+ characters) and `GROQ_API_KEY`
-   (free, console.groq.com). `ANTHROPIC_API_KEY` is optional (paid). `SESSION_SECRET` is generated.
+2. When asked, fill in `APP_PASSWORD` (your login password, 8+ characters). `SESSION_SECRET` is generated.
+   Add `GROQ_API_KEY` (free, console.groq.com) and optional `ANTHROPIC_API_KEY` in the Render **Environment** tab when ready for API integration.
 3. Wait for the first build (several minutes), then open the `https://...onrender.com` address and log in.
 
 Notes:
-- The Blueprint uses a paid plan (1 CPU / 2 GB) with a 10 GB disk at `/var/data`. Render shows the price
-  before you apply. The free plan has 512 MB of memory (too little for rendering) and no disk, so every
-  restart would delete all videos and the database.
+- The Blueprint defaults to `plan: free` (no card required, ephemeral storage in `/tmp/shortsflow-storage`). Note that the free plan has 512 MB of memory (large HD renders can hit memory limits) and no disk, so restarts clear uploaded videos and the database. For production video rendering, upgrade to `1c-2g` with a `/var/data` disk.
 - Every push to `main` redeploys automatically.
 - Caption fonts on the server are DejaVu; Windows fonts such as Impact or Arial Black fall back to it.
 - YouTube often blocks downloads from cloud servers, so "Owned URL Import" may fail there; upload the file.

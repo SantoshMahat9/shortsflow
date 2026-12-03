@@ -1,5 +1,6 @@
 # Render Blueprint: ShortsFlow (website + backend) as ONE web service, so the login cookie works.
-# Render: New > Blueprint > pick this repository. It asks for the values marked `sync: false`.
+# Configured for Render Free plan (no payment card required).
+# For heavy HD rendering and persistent storage, upgrade to `plan: 1c-2g` + a `/var/data` disk.
 services:
   - type: web
     name: shortsflow
@@ -7,16 +8,10 @@ services:
     rootDir: shortsflow
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    # Video rendering needs memory: 1 CPU / 2 GB is the smallest plan worth trying. The free plan
-    # (0.1 CPU / 512 MB) cannot have a disk, so every restart would delete all videos and the database.
-    plan: 1c-2g
+    plan: free
     region: singapore
     healthCheckPath: /health
     autoDeployTrigger: commit
-    disk:
-      name: shortsflow-data
-      mountPath: /var/data
-      sizeGB: 10
     envVars:
       # Login password for the app (8+ characters). Required: the app stays locked without it.
       - key: APP_PASSWORD
@@ -24,20 +19,14 @@ services:
       # Keeps logins valid across restarts.
       - key: SESSION_SECRET
         generateValue: true
-      # Free Groq key for transcription (console.groq.com). Without it the server transcribes slowly itself.
-      - key: GROQ_API_KEY
-        sync: false
-      # Optional, paid: Claude for AI clip picking and SEO. Leave empty to use the basic rules.
-      - key: ANTHROPIC_API_KEY
-        sync: false
       - key: TRANSCRIBE_BACKEND
         value: groq
       - key: STORAGE_DIR
-        value: /var/data/storage
+        value: /tmp/shortsflow-storage
       - key: WATCH_DIR
-        value: /var/data/storage/watch
+        value: /tmp/shortsflow-storage/watch
       - key: DATABASE_URL
-        value: sqlite:////var/data/storage/shortsflow.db
+        value: sqlite:////tmp/shortsflow-storage/shortsflow.db
       - key: LOCAL_BACKGROUND_DISPATCH
         value: "true"
       # Keyword search instead of downloading a 67 MB model on the server.
