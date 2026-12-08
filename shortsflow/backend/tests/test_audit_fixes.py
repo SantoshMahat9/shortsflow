@@ -303,3 +303,35 @@ def test_low_memory_ffmpeg_renders_valid_clip(monkeypatch, sample_video, tmp_pat
     finally:
         monkeypatch.delenv("RENDER_WORKERS")
         get_settings.cache_clear()
+
+
+def test_delete_job_removes_all_storage_folders(tmp_path):
+    from app.main import delete_job
+
+    Session, settings = _session(tmp_path)
+    for sub in ("jobs/j1", "clips/j1", "work/j1"):
+        d = tmp_path / sub
+        d.mkdir(parents=True)
+        (d / "file.mp4").write_bytes(b"data")
+
+    with Session() as db:
+        db.add(Job(id="j1", title="Big Video", source_type="upload"))
+        db.add(Clip(id="c1", job_id="j1", start_sec=0, end_sec=5, title="Clip 1"))
+        db.commit()
+        res = delete_job("j1", db=db, settings=settings)
+        assert res == {"deleted": "j1"}
+        assert db.get(Job, "j1") is None
+        assert db.get(Clip, "c1") is None
+
+    for sub in ("jobs/j1", "clips/j1", "work/j1"):
+        assert not (tmp_path / sub).exists()
+
+
+def test_invalid_url_rejected_upfront():
+    from app.main import create_job_from_path_or_url
+    from app.schemas import CreateJobFromPathOrUrl
+
+    payload = CreateJobFromPathOrUrl(source_type="url", source_input="not-a-url", rights_confirmed=True)
+    with pytest.raises(HTTPException) as exc:
+        create_job_from_path_or_url(payload, db=None)  # type: ignore[arg-type]
+    assert exc.value.status_code == 400

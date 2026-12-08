@@ -126,10 +126,14 @@ export const CreateView: React.FC<CreateViewProps> = ({
           reframeMode,
         });
       } else {
-        if (!ownedUrl.trim()) throw new Error('Enter an owned video URL.');
+        const cleanUrl = ownedUrl.trim();
+        if (!cleanUrl) throw new Error('Enter an owned video URL.');
+        if (!/^https?:\/\//i.test(cleanUrl)) {
+          throw new Error('Enter a valid URL starting with http:// or https://');
+        }
         await onSubmitPathOrUrl({
           sourceType: 'url',
-          sourceInput: ownedUrl.trim(),
+          sourceInput: cleanUrl,
           rightsConfirmed,
           numClips,
           clipLength,

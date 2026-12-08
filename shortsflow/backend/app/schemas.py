@@ -23,6 +23,11 @@ class CreateJobFromPathOrUrl(BaseModel):
     subtitle_mode: SubtitleMode = "generate"
     reframe_mode: JobLayout = "single"
 
+    @field_validator("source_input")
+    @classmethod
+    def _clean_source_input(cls, v: str) -> str:
+        return v.strip()
+
 
 class ClipUpdate(BaseModel):
     title: str | None = None

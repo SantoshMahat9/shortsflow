@@ -25,6 +25,12 @@ if errorlevel 1 (
 popd
 
 echo.
+if not exist "backend\.venv\Scripts\python.exe" (
+  echo Backend Python environment is missing: shortsflow\backend\.venv\Scripts\python.exe
+  echo Run setup in shortsflow\backend first.
+  pause
+  exit /b 1
+)
 echo ShortsFlow is starting on http://localhost:8010
 echo Keep this window open. Close it to stop ShortsFlow.
 echo.

@@ -94,7 +94,12 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
         title: hit.suggested_title,
         caption_template: job?.caption_template || 'hormozi',
       });
-      setJob((prev) => (prev ? { ...prev, clips: [newClip, ...prev.clips] } : prev));
+      setJob((prev) => {
+        if (!prev) return prev;
+        const nextJob = { ...prev, clips: [newClip, ...prev.clips] };
+        onJobLoaded?.(nextJob);
+        return nextJob;
+      });
       setSearchHits((prev) => prev.filter((_, i) => i !== idx));
     } catch (err: unknown) {
       setSearchError(err instanceof Error ? err.message : 'Failed to render moment clip');
@@ -117,6 +122,10 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
   };
 
   useEffect(() => {
+    setLoading(true);
+    setLoadError(null);
+    setSearchHits([]);
+    setSearchError(null);
     load();
   }, [jobId]);
 
@@ -447,16 +456,20 @@ export const ResultsView: React.FC<ResultsViewProps> = ({
             jobSubtitleMode={job.subtitle_mode ?? 'generate'}
             jobLayout={job.reframe_mode ?? 'single'}
             onChanged={(updated) =>
-              setJob((prev) =>
-                prev
-                  ? { ...prev, clips: prev.clips.map((c) => (c.id === updated.id ? updated : c)) }
-                  : prev
-              )
+              setJob((prev) => {
+                if (!prev) return prev;
+                const nextJob = { ...prev, clips: prev.clips.map((c) => (c.id === updated.id ? updated : c)) };
+                onJobLoaded?.(nextJob);
+                return nextJob;
+              })
             }
             onDeleted={(id) =>
-              setJob((prev) =>
-                prev ? { ...prev, clips: prev.clips.filter((c) => c.id !== id) } : prev
-              )
+              setJob((prev) => {
+                if (!prev) return prev;
+                const nextJob = { ...prev, clips: prev.clips.filter((c) => c.id !== id) };
+                onJobLoaded?.(nextJob);
+                return nextJob;
+              })
             }
             onOpenScheduleModal={(c) => {
               setScheduleErr(null);

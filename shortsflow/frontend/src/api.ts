@@ -222,6 +222,11 @@ export async function deleteClip(clipId: string): Promise<void> {
   if (!res.ok) await throwApiError(res, 'Failed to delete clip');
 }
 
+export async function deleteJob(jobId: string): Promise<void> {
+  const res = await apiFetch(`${API_BASE}/api/jobs/${jobId}`, { method: 'DELETE' });
+  if (!res.ok) await throwApiError(res, 'Failed to delete project');
+}
+
 export async function getClip(clipId: string): Promise<ClipRecord> {
   const res = await apiFetch(`${API_BASE}/api/clips/${clipId}`);
   if (!res.ok) await throwApiError(res, 'Failed to load clip');

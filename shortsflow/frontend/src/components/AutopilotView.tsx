@@ -37,11 +37,12 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
     load();
   }, []);
 
-  const patchSettings = async (patch: Partial<AutomationSettings>) => {
+  const patchSettings = async (patch: Partial<AutomationSettings>, successMsg?: string) => {
     try {
       const updated = await updateAutomationSettings(patch);
       setSettings(updated);
       onSettingsChanged?.(updated);
+      if (successMsg) setNotice(successMsg);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Could not save Autopilot settings');
     }
@@ -162,7 +163,7 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
             />
             <button
               type="button"
-              onClick={() => patchSettings({ watch_dir: settings.watch_dir })}
+              onClick={() => patchSettings({ watch_dir: settings.watch_dir }, 'Watched folder path saved.')}
               className="rounded-xl bg-surface-container-high px-4 py-2 text-xs font-semibold text-on-surface hover:bg-surface-container-highest cursor-pointer"
             >
               Save Path
@@ -170,7 +171,7 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
           </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-5">
           <div>
             <label className="text-[11px] text-outline block mb-1">Default Clips</label>
             <input
@@ -178,7 +179,8 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
               min={1}
               max={10}
               value={settings.default_num_clips}
-              onChange={(e) => patchSettings({ default_num_clips: Number(e.target.value) || 5 })}
+              onChange={(e) => setSettings({ ...settings, default_num_clips: Math.max(1, Math.min(10, Number(e.target.value) || 5)) })}
+              onBlur={() => patchSettings({ default_num_clips: settings.default_num_clips }, 'Default clips updated.')}
               className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 font-code text-xs text-on-surface"
             />
           </div>
@@ -186,7 +188,7 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
             <label className="text-[11px] text-outline block mb-1">Clip Length</label>
             <select
               value={settings.default_clip_length}
-              onChange={(e) => patchSettings({ default_clip_length: e.target.value as ClipLengthPreset })}
+              onChange={(e) => patchSettings({ default_clip_length: e.target.value as ClipLengthPreset }, 'Clip length updated.')}
               className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
             >
               <option value="<30s">&lt;30s</option>
@@ -199,7 +201,7 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
             <label className="text-[11px] text-outline block mb-1">Caption Template</label>
             <select
               value={settings.default_caption_template}
-              onChange={(e) => patchSettings({ default_caption_template: e.target.value as CaptionTemplateId })}
+              onChange={(e) => patchSettings({ default_caption_template: e.target.value as CaptionTemplateId }, 'Default caption template saved.')}
               className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 text-xs text-on-surface"
             >
               <option value="hormozi">Hormozi</option>
@@ -214,9 +216,24 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
             <input
               type="text"
               value={settings.default_language}
-              onChange={(e) => patchSettings({ default_language: e.target.value })}
+              onChange={(e) => setSettings({ ...settings, default_language: e.target.value })}
+              onBlur={() => patchSettings({ default_language: settings.default_language || 'en' }, 'Default language saved.')}
               className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 font-code text-xs text-on-surface"
             />
+          </div>
+          <div>
+            <label className="text-[11px] text-outline block mb-1">Publish Hour</label>
+            <select
+              value={settings.default_publish_hour}
+              onChange={(e) => patchSettings({ default_publish_hour: Number(e.target.value) }, 'Publish hour saved.')}
+              className="w-full rounded-xl border border-outline-variant/25 bg-surface-container-lowest px-3 py-2 font-code text-xs text-on-surface"
+            >
+              {Array.from({ length: 24 }, (_, h) => (
+                <option key={h} value={h}>
+                  {String(h).padStart(2, '0')}:00
+                </option>
+              ))}
+            </select>
           </div>
         </div>
       </div>

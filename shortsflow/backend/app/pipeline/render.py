@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from functools import lru_cache
+import gc
 import json
 import logging
 import os
@@ -504,5 +505,7 @@ def render_clips_parallel(
             results.append(res)
             if on_clip_finished:
                 on_clip_finished(res["clip_id"], res["video_path"], res["thumb_path"], res["error"])
+            if _is_low_memory_mode():
+                gc.collect()
 
     return results

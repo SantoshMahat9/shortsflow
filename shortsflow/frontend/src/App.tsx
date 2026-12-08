@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import {
   createJobFromPathOrUrl,
+  deleteJob,
   getAutomationSettings,
   getHealth,
   listJobs,
@@ -306,6 +307,23 @@ export default function App() {
                 setActiveJobId(id);
                 setActiveJobTitle(found?.title);
                 setActiveTab('results');
+              }}
+              onDeleteJob={async (id) => {
+                try {
+                  await deleteJob(id);
+                  setJobs((prev) => {
+                    const remaining = prev.filter((j) => j.id !== id);
+                    if (activeJobId === id) {
+                      setActiveJobId(remaining[0]?.id ?? null);
+                      setActiveJobTitle(remaining[0]?.title);
+                    }
+                    return remaining;
+                  });
+                  setStudioClips((prev) => prev.filter((c) => c.projectId !== id));
+                  showToast('Project and source video files deleted');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Could not delete project');
+                }
               }}
               onNewJob={() => setActiveTab('create')}
             />

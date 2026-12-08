@@ -1,15 +1,16 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Clock, Film, Flame, Search, Sparkles } from 'lucide-react';
+import { CheckCircle2, Clock, Film, Flame, Search, Sparkles, Trash2 } from 'lucide-react';
 import { mediaUrl } from '../api';
 import type { JobRecord } from '../types';
 
 interface LibraryViewProps {
   jobs: JobRecord[];
   onOpenJob: (jobId: string) => void;
+  onDeleteJob?: (jobId: string) => Promise<void> | void;
   onNewJob: () => void;
 }
 
-export const LibraryView: React.FC<LibraryViewProps> = ({ jobs, onOpenJob, onNewJob }) => {
+export const LibraryView: React.FC<LibraryViewProps> = ({ jobs, onOpenJob, onDeleteJob, onNewJob }) => {
   const [filter, setFilter] = useState<'ALL' | 'COMPLETED' | 'PROCESSING' | 'FAILED'>('ALL');
   const [query, setQuery] = useState('');
 
@@ -136,6 +137,32 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ jobs, onOpenJob, onNew
                 {j.is_autopilot && (
                   <span className="absolute right-3 top-3 rounded-full bg-black/70 px-2 py-0.5 font-code text-[10px] text-primary">
                     Autopilot
+                  </span>
+                )}
+                {onDeleteJob && (
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    title="Delete project & source video"
+                    aria-label={`Delete project ${j.title}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (window.confirm(`Delete project "${j.title}" and all its source & clip files?`)) {
+                        void onDeleteJob(j.id);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (window.confirm(`Delete project "${j.title}" and all its source & clip files?`)) {
+                          void onDeleteJob(j.id);
+                        }
+                      }
+                    }}
+                    className={`absolute ${j.is_autopilot ? 'right-3 top-10' : 'right-3 top-3'} rounded-full bg-black/70 p-1.5 text-red-300 opacity-80 hover:opacity-100 hover:bg-red-600/80 hover:text-white transition`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
                   </span>
                 )}
               </div>

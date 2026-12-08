@@ -371,6 +371,9 @@ def create_job_from_path_or_url(
             raise HTTPException(status_code=400, detail="Local file must be MP4, MOV, or WEBM.")
         title = payload.title or p.stem
     else:
+        url_val = payload.source_input.strip()
+        if not (url_val.startswith("http://") or url_val.startswith("https://")):
+            raise HTTPException(status_code=400, detail="Enter a valid http:// or https:// video URL.")
         title = payload.title or "Owned URL Import"
 
     job = Job(
@@ -791,6 +794,30 @@ def delete_clip(
     return {"deleted": clip_id}
 
 
+@app.delete("/api/jobs/{job_id}")
+def delete_job(
+    job_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> dict:
+    """Delete a project/job along with its source video, audio, rendered clips, and DB rows."""
+    job = db.get(Job, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    for folder in (
+        settings.storage_root / "jobs" / job_id,
+        settings.storage_root / "clips" / job_id,
+        settings.storage_root / "work" / job_id,
+    ):
+        if folder.is_dir():
+            shutil.rmtree(folder, ignore_errors=True)
+    for run in db.scalars(select(AutopilotRun).where(AutopilotRun.job_id == job_id)):
+        db.delete(run)
+    db.delete(job)
+    db.commit()
+    return {"deleted": job_id}
+
+
 # === Step 3: YouTube OAuth & Scheduling ===
 
 
@@ -895,7 +922,7 @@ def clip_custom_moment(
     clip_tags: list[str] = []
     clip_seo: dict | None = None
     clip_text = " ".join(str(w.get("word", "")).strip() for w in words).strip()
-    if clip_text and not payload.title:
+    if clip_text:
         try:
             clip_seo = generate_seo(
                 clip_text=clip_text,
@@ -907,7 +934,7 @@ def clip_custom_moment(
                 model=settings.CLAUDE_MODEL,
                 groq_api_key=settings.GROQ_API_KEY,
             )
-            if clip_seo.get("titles"):
+            if not payload.title and clip_seo.get("titles"):
                 clip_title = clip_seo["titles"][0][:95]
             if clip_seo.get("description"):
                 clip_desc = clip_seo["description"]
