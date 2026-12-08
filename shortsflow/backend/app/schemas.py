@@ -273,7 +273,7 @@ class SeoSuggestions(BaseModel):
     description: str
     tags: list[str]
     hashtags: list[str]
-    source: Literal["claude", "basic"]
+    source: Literal["claude", "groq", "basic"]
     note: str | None = None
     generated_at: str
 

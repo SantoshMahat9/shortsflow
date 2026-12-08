@@ -1,25 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import {
-  AlertTriangle,
-  CalendarPlus,
-  CheckCircle2,
-  Clock,
-  Copy,
-  Download,
-  Flame,
-  Loader2,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  Search,
-  Send,
-  Sparkles,
-  Trash2,
-  X,
-  Scissors,
-  Wand2,
-} from 'lucide-react';
-import { parseTags, SeoPanel, tagsCharCount } from './SeoPanel';
+import { Check, CheckCircle2, Clock, Copy, Download, Flame, Loader2, RefreshCw, RotateCcw, Save, Search, Send, Sparkles, Trash2, X, Scissors, Wand2, AlertTriangle, CalendarPlus } from 'lucide-react';
+import { DESCRIPTION_LIMIT, parseTags, SeoPanel, tagsCharCount, TITLE_IDEAL, TITLE_LIMIT } from './SeoPanel';
 import {
   API_BASE,
   clipCustomMoment,
@@ -30,6 +11,7 @@ import {
   retryJob,
   scheduleOrPublishClip,
   searchJobMoments,
+  suggestClipSeo,
   updateClip,
 } from '../api';
 import type { ReframeLayout } from '../api';
@@ -618,9 +600,18 @@ const ClipCard: React.FC<{
   const [layout, setLayout] = useState<ReframeLayout>(jobLayout);
   const [captionMode, setCaptionMode] = useState<SubtitleMode>(jobSubtitleMode === 'original' ? 'original' : 'replace');
   const [busy, setBusy] = useState(false);
+  const [seoQuickBusy, setSeoQuickBusy] = useState(false);
   const [renderVer, setRenderVer] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copiedField, setCopiedField] = useState<'all' | 'title' | 'desc' | null>(null);
+
+  useEffect(() => {
+    setHookTitle(clip.hook_title);
+    setTitle(clip.title);
+    setDescription(clip.description);
+    setHashtagsText((clip.hashtags || []).join(' '));
+    setTagsText((clip.tags || []).join(', '));
+  }, [clip.id, clip.hook_title, clip.title, clip.description, clip.hashtags, clip.tags]);
 
   // Every card action reports failures on the card instead of failing silently.
   const runAction = async (fn: () => Promise<void>) => {
@@ -638,15 +629,52 @@ const ClipCard: React.FC<{
   const isRendered = !!clip.video_path && (clip.status === 'READY' || clip.status === 'APPROVED');
   const downloadName = `${(title || 'shortsflow-clip').replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').slice(0, 60) || 'clip'}.mp4`;
 
-  const handleCopyMeta = async () => {
-    const text = [title, '', description, '', hashtagsText, '', tagsText ? `Tags: ${tagsText}` : ''].join('\n').trim();
+  const copyText = async (text: string, which: 'all' | 'title' | 'desc') => {
     try {
       await navigator.clipboard.writeText(text);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
+      setCopiedField(which);
+      window.setTimeout(() => setCopiedField((prev) => (prev === which ? null : prev)), 1500);
     } catch {
       setActionError('Clipboard is not available in this browser');
     }
+  };
+
+  const handleCopyMeta = async () => {
+    const text = [title, '', description, '', hashtagsText, '', tagsText ? `Tags: ${tagsText}` : ''].join('\n').trim();
+    await copyText(text, 'all');
+  };
+
+  const handleQuickAiRewrite = async () => {
+    setSeoQuickBusy(true);
+    setActionError(null);
+    try {
+      const seo = await suggestClipSeo(clip.id);
+      const nextTitle = seo.titles[0] || title;
+      const nextDesc = seo.description || description;
+      const nextHashtags = seo.hashtags || [];
+      const nextTags = seo.tags || [];
+      setTitle(nextTitle);
+      setDescription(nextDesc);
+      setHashtagsText(nextHashtags.join(' '));
+      setTagsText(nextTags.join(', '));
+      const updated = await updateClip(clip.id, {
+        title: nextTitle,
+        description: nextDesc,
+        hashtags: nextHashtags,
+        tags: nextTags,
+      });
+      onChanged({ ...updated, seo });
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : 'Could not rewrite title & description');
+    } finally {
+      setSeoQuickBusy(false);
+    }
+  };
+
+  const handleAppendCta = () => {
+    if (description.includes('?')) return;
+    const cta = 'What do you think? Drop your take in the comments 👇';
+    setDescription(description.trim() ? `${description.trim()}\n\n${cta}` : cta);
   };
 
   const dirty =
@@ -753,35 +781,154 @@ const ClipCard: React.FC<{
         </div>
       )}
       <div className="flex flex-1 flex-col justify-between p-4 space-y-3">
-        <div className="space-y-2">
+        <div className="space-y-2.5">
+          {/* 3s Hook Overlay */}
           <div className="flex items-center gap-1.5">
             <span className="font-code text-[10px] uppercase text-outline shrink-0">3s Hook:</span>
             <input
               type="text"
               value={hookTitle}
               onChange={(e) => setHookTitle(e.target.value)}
+              placeholder="On-screen 3s hook..."
               className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2 py-1 text-xs font-bold text-amber-300 focus:border-primary focus:outline-none"
             />
           </div>
-          <input
-            type="text"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1.5 text-sm font-semibold text-on-surface focus:border-primary focus:outline-none"
-          />
-          <textarea
-            rows={2}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1.5 text-xs text-on-surface-variant focus:border-primary focus:outline-none"
-          />
-          <input
-            type="text"
-            value={hashtagsText}
-            onChange={(e) => setHashtagsText(e.target.value)}
-            className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 font-code text-[11px] text-primary focus:border-primary focus:outline-none"
-          />
-          <div>
+
+          {/* Title + Live Mobile Cutoff Preview + 1-Click AI Rewrite */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label className="font-code text-[10px] uppercase tracking-wider text-on-surface-variant">
+                Title
+              </label>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`font-code text-[10px] ${
+                    title.length > TITLE_LIMIT
+                      ? 'text-red-300'
+                      : title.length > TITLE_IDEAL
+                        ? 'text-amber-300'
+                        : 'text-tertiary'
+                  }`}
+                  title={`Under ${TITLE_IDEAL} chars fits cleanly on mobile feeds (YouTube max ${TITLE_LIMIT})`}
+                >
+                  {title.length}/{TITLE_IDEAL} mobile · {TITLE_LIMIT} max
+                </span>
+                <button
+                  type="button"
+                  onClick={() => copyText(title, 'title')}
+                  title="Copy title"
+                  className="rounded p-0.5 text-outline hover:text-on-surface cursor-pointer"
+                >
+                  {copiedField === 'title' ? <Check className="h-3 w-3 text-tertiary" /> : <Copy className="h-3 w-3" />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleQuickAiRewrite}
+                  disabled={seoQuickBusy || busy}
+                  title="Rewrite title, description, tags & hashtags automatically"
+                  className="inline-flex items-center gap-1 rounded bg-primary-container/25 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary-container hover:text-white disabled:opacity-50 cursor-pointer"
+                >
+                  {seoQuickBusy ? <Loader2 className="h-2.5 w-2.5 animate-spin" /> : <Sparkles className="h-2.5 w-2.5" />}
+                  AI Rewrite
+                </button>
+              </div>
+            </div>
+            <input
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Write a scroll-stopping Shorts title..."
+              className={`w-full rounded-lg border bg-surface-container-lowest px-2.5 py-1.5 text-sm font-semibold text-on-surface focus:outline-none ${
+                title.length > TITLE_LIMIT
+                  ? 'border-red-400/60 focus:border-red-400'
+                  : 'border-outline-variant/25 focus:border-primary'
+              }`}
+            />
+            {title.trim() && (
+              <p className="truncate text-[10px] text-outline" title="Approximate mobile Shorts feed preview">
+                Mobile preview:{' '}
+                <span className="text-on-surface-variant">
+                  {title.length > TITLE_IDEAL ? `${title.slice(0, TITLE_IDEAL - 1)}…` : title}
+                  {!title.toLowerCase().includes('#shorts') && title.length + 8 <= TITLE_LIMIT ? ' #Shorts' : ''}
+                </span>
+              </p>
+            )}
+          </div>
+
+          {/* Description + Counter + Quick CTA */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label className="font-code text-[10px] uppercase tracking-wider text-on-surface-variant">
+                Description
+              </label>
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`font-code text-[10px] ${
+                    description.length > DESCRIPTION_LIMIT ? 'text-red-300' : 'text-outline'
+                  }`}
+                >
+                  {description.length}/{DESCRIPTION_LIMIT}
+                </span>
+                {!description.includes('?') && (
+                  <button
+                    type="button"
+                    onClick={handleAppendCta}
+                    title="Append a comment-engagement question"
+                    className="rounded bg-surface-container px-1.5 py-0.5 text-[10px] font-medium text-on-surface-variant hover:text-on-surface cursor-pointer"
+                  >
+                    + CTA
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => copyText(description, 'desc')}
+                  title="Copy description"
+                  className="rounded p-0.5 text-outline hover:text-on-surface cursor-pointer"
+                >
+                  {copiedField === 'desc' ? <Check className="h-3 w-3 text-tertiary" /> : <Copy className="h-3 w-3" />}
+                </button>
+              </div>
+            </div>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Hook sentence + context + question for comments..."
+              className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1.5 text-xs leading-relaxed text-on-surface-variant focus:border-primary focus:outline-none"
+            />
+          </div>
+
+          {/* Hashtags */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label className="font-code text-[10px] uppercase tracking-wider text-on-surface-variant">
+                Hashtags
+              </label>
+              <span className="font-code text-[10px] text-outline">Appended at end on upload</span>
+            </div>
+            <input
+              type="text"
+              value={hashtagsText}
+              onChange={(e) => setHashtagsText(e.target.value)}
+              placeholder="#Shorts #viral #topic"
+              className="w-full rounded-lg border border-outline-variant/25 bg-surface-container-lowest px-2.5 py-1 font-code text-[11px] text-primary focus:border-primary focus:outline-none"
+            />
+          </div>
+
+          {/* YouTube Search Tags */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between">
+              <label className="font-code text-[10px] uppercase tracking-wider text-on-surface-variant">
+                YouTube Tags
+              </label>
+              <span
+                className={`font-code text-[10px] ${
+                  tagsCharCount(parseTags(tagsText)) > 500 ? 'text-red-300' : 'text-outline'
+                }`}
+              >
+                {tagsCharCount(parseTags(tagsText))}/500
+              </span>
+            </div>
             <input
               type="text"
               value={tagsText}
@@ -804,6 +951,22 @@ const ClipCard: React.FC<{
               onUseDescription={setDescription}
               onUseTags={(t) => setTagsText(t.join(', '))}
               onUseHashtags={(h) => setHashtagsText(h.join(' '))}
+              onApplyAndSave={async (seo) => {
+                const nextTitle = seo.titles[0] || title;
+                setTitle(nextTitle);
+                setDescription(seo.description);
+                setTagsText(seo.tags.join(', '));
+                setHashtagsText(seo.hashtags.join(' '));
+                await runAction(async () => {
+                  const updated = await updateClip(clip.id, {
+                    title: nextTitle,
+                    description: seo.description,
+                    tags: seo.tags,
+                    hashtags: seo.hashtags,
+                  });
+                  onChanged({ ...updated, seo });
+                });
+              }}
               onClose={() => setSeoOpen(false)}
             />
           ) : (
@@ -813,7 +976,7 @@ const ClipCard: React.FC<{
               className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-primary/35 bg-primary-container/15 py-1.5 text-xs font-semibold text-primary hover:bg-primary-container hover:text-white cursor-pointer"
             >
               <Wand2 className="h-3.5 w-3.5" />
-              SEO: viral titles, description & tags
+              5 Title Options, Description &amp; Tags
             </button>
           )}
           <div className="flex flex-wrap items-center gap-2">
@@ -901,7 +1064,7 @@ const ClipCard: React.FC<{
               className="inline-flex items-center justify-center gap-1 rounded-lg bg-surface-container py-2 text-xs font-medium text-on-surface hover:bg-surface-container-high cursor-pointer"
             >
               <Copy className="h-3.5 w-3.5" />
-              {copied ? 'Copied!' : 'Copy title + tags'}
+              {copiedField === 'all' ? 'Copied!' : 'Copy title + tags'}
             </button>
           </div>
           <div className="grid grid-cols-3 gap-2">

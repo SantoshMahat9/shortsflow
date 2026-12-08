@@ -462,6 +462,7 @@ def suggest_clip_seo(
             clip_text=text_, video_title=(job.title if job else "") or "", current_title=clip.title,
             reason=clip.reason, language=(job.language if job else "en") or "en",
             api_key=settings.ANTHROPIC_API_KEY, model=settings.CLAUDE_MODEL,
+            groq_api_key=settings.GROQ_API_KEY,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -888,6 +889,35 @@ def clip_custom_moment(
 
     rank = max((c.rank for c in job.clips), default=0) + 1
     hook = payload.hook_title or f"Custom Highlight #{rank}"
+    clip_title = payload.title or f"{job.title} - Clip #{rank}"
+    clip_desc = f"{hook}\n\nFrom: {job.title}"
+    clip_hashtags = ["#Shorts"]
+    clip_tags: list[str] = []
+    clip_seo: dict | None = None
+    clip_text = " ".join(str(w.get("word", "")).strip() for w in words).strip()
+    if clip_text and not payload.title:
+        try:
+            clip_seo = generate_seo(
+                clip_text=clip_text,
+                video_title=job.title or "",
+                current_title=clip_title,
+                reason="Picked manually from transcript search",
+                language=job.language or "en",
+                api_key=settings.ANTHROPIC_API_KEY,
+                model=settings.CLAUDE_MODEL,
+                groq_api_key=settings.GROQ_API_KEY,
+            )
+            if clip_seo.get("titles"):
+                clip_title = clip_seo["titles"][0][:95]
+            if clip_seo.get("description"):
+                clip_desc = clip_seo["description"]
+            if clip_seo.get("hashtags"):
+                clip_hashtags = clip_seo["hashtags"]
+            if clip_seo.get("tags"):
+                clip_tags = clip_seo["tags"]
+        except Exception as exc:
+            logger.debug("Custom moment SEO enrichment skipped (%s)", exc)
+
     new_clip = Clip(
         job_id=job.id,
         rank=rank,
@@ -895,9 +925,11 @@ def clip_custom_moment(
         end_sec=end_sec,
         virality_score=0,  # user-picked, not AI-scored
         hook_title=hook,
-        title=payload.title or f"{job.title} - Clip #{rank}",
-        description=f"{hook}\n\nFrom: {job.title}",
-        hashtags=["#Shorts"],
+        title=clip_title,
+        description=clip_desc,
+        hashtags=clip_hashtags,
+        tags=clip_tags,
+        seo=clip_seo,
         reason="Picked manually from transcript search",
         caption_template=payload.caption_template,
         words=words,

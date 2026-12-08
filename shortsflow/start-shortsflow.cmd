@@ -7,10 +7,9 @@ cd /d "%~dp0"
 
 netstat -ano | findstr /r /c:"127.0.0.1:8010 .*LISTENING" >nul
 if not errorlevel 1 (
-  echo Something is already running on port 8010.
-  echo If it is ShortsFlow, open http://localhost:8010 in your browser.
-  pause
-  exit /b 1
+  echo ShortsFlow is already running on http://localhost:8010
+  start http://localhost:8010
+  exit /b 0
 )
 
 echo Building the website...
@@ -29,6 +28,7 @@ echo.
 echo ShortsFlow is starting on http://localhost:8010
 echo Keep this window open. Close it to stop ShortsFlow.
 echo.
+start "" /min cmd /c "ping -n 4 127.0.0.1 >nul & start http://localhost:8010"
 cd backend
 ".venv\Scripts\python.exe" -m uvicorn app.main:app --host 127.0.0.1 --port 8010
 echo.

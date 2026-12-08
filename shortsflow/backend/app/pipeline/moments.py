@@ -217,6 +217,8 @@ def _heuristic_moments(
             })
         return candidates
 
+    from app.services.seo import basic_seo
+
     i = 0
     while i < len(segments):
         s_t = float(segments[i]["start"])
@@ -227,17 +229,24 @@ def _heuristic_moments(
             j += 1
         e_t = float(segments[min(j, len(segments) - 1)]["end"])
         joined = " ".join(texts).strip()
+        seo_pack = basic_seo(joined)
         first_line = re.split(r"[.!?]", joined)[0].strip() or f"Highlight #{len(candidates) + 1}"
         hook = " ".join(first_line.split()[:5]).upper() or "WATCH THIS"
+        title = (seo_pack["titles"][0] if seo_pack.get("titles") else first_line[:60])
+        description = seo_pack.get("description") or joined[:220]
+        hashtags = seo_pack.get("hashtags") or ["#Shorts", "#viral", "#clip"]
+        tags = seo_pack.get("tags") or []
         score = min(96, 74 + (6 if "?" in joined else 0) + (5 if "!" in joined else 0) + min(10, len(joined.split()) // 12))
         candidates.append({
             "start_sec": s_t,
             "end_sec": e_t,
             "virality_score": score,
             "hook_title": hook[:48],
-            "title": (first_line[:75] + " #shorts") if len(first_line) > 75 else f"{first_line} #shorts",
-            "description": joined[:220],
-            "hashtags": ["#shorts", "#viral", "#clip"],
+            "title": title[:95],
+            "description": description,
+            "hashtags": hashtags,
+            "tags": tags,
+            "seo": seo_pack,
             "reason": "Strong opening phrase and complete spoken thought.",
         })
         i = max(i + 1, j)

@@ -175,3 +175,55 @@ def test_basic_suggestions_skip_swear_words_and_broken_lines():
     assert "fuck" not in joined and "butt" not in joined and ",000" not in seo["titles"][0]
     versus = next(t for t in seo["titles"] if " vs " in t)  # only built from two real names
     assert set(versus.replace(": What Happened?", "").split(" vs ")) <= {"India", "Pakistan", "Dubai"}
+
+
+def test_basic_seo_strips_leading_filler_words():
+    text = ("So, um, basically we tested a custom electric rocket across Nevada. "
+            "Nobody thought the battery could survive 14 minutes in extreme desert heat.")
+    seo = basic_seo(text)
+    assert not seo["titles"][0].lower().startswith(("so", "um", "basically"))
+    assert "?" in seo["description"]
+
+
+def test_groq_seo_fallback_when_anthropic_absent(monkeypatch):
+    import httpx
+    import json as _json
+
+    payload = {
+        "titles": [
+            "72 Hours Inside A 640HP Lamborghini",
+            "Why Everyone Doubted Our Europe Road Trip",
+            "Can A Supercar Survive 3 Days Nonstop?",
+            "640 Horsepower From Grocery Store To Chicago",
+            "Driving A Lamborghini Across Europe",
+        ],
+        "description": "We pushed a 640HP Lamborghini across Europe for 72 straight hours.\n\nWould you ever attempt this trip?",
+        "tags": ["lamborghini", "road trip", "supercar"],
+        "hashtags": ["#Shorts", "#Lamborghini", "#Supercar"],
+    }
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        req = httpx.Request("POST", url)
+        return httpx.Response(200, request=req, json={"choices": [{"message": {"content": _json.dumps(payload)}}]})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    seo = generate_seo(TEXT, "Europe Trip", "t", "r", "en", api_key="", model="claude-sonnet-5-5", groq_api_key="gsk_test")
+    assert seo["source"] == "groq"
+    assert seo["titles"][0] == "72 Hours Inside A 640HP Lamborghini"
+    assert "Would you ever attempt" in seo["description"]
+    assert seo["hashtags"][0] == "#Shorts"
+
+
+def test_heuristic_moments_produce_structured_title_and_description():
+    segs = [
+        {"start": 0.0, "end": 12.0, "text": "So, like, I bought a brand new Lamborghini for our Europe trip!"},
+        {"start": 12.0, "end": 28.0, "text": "Nobody believed 640 horsepower could drive 72 hours to Chicago."},
+    ]
+    cands = moments._heuristic_moments([], segs, duration_sec=28.0, min_dur=15.0, max_dur=45.0, num_clips=2)
+    assert len(cands) >= 1
+    first = cands[0]
+    assert 0 < len(first["title"]) <= 95
+    assert not first["title"].lower().startswith("so,")
+    assert "?" in first["description"]
+    assert first["hashtags"][0] == "#Shorts"
+    assert isinstance(first.get("tags"), list) and len(first["tags"]) > 0

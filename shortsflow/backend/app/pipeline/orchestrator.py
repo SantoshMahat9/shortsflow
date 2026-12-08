@@ -296,29 +296,70 @@ def run_job_pipeline(
         )
 
         db.execute(delete(Clip).where(Clip.job_id == job.id))
+        created_clips: list[Clip] = []
         for m in moments:
             clip_words = [
                 w
                 for w in transcript_state["words"]
                 if float(w["end"]) > m["start_sec"] and float(w["start"]) < m["end_sec"]
             ]
-            db.add(
-                Clip(
-                    job_id=job.id,
-                    rank=m["rank"],
-                    start_sec=m["start_sec"],
-                    end_sec=m["end_sec"],
-                    virality_score=m["virality_score"],
-                    hook_title=m["hook_title"],
-                    title=m["title"],
-                    description=m["description"],
-                    hashtags=m["hashtags"],
-                    reason=m["reason"],
-                    caption_template=job.caption_template,
-                    words=clip_words,
-                    status="RENDERING",
-                )
+            clip_obj = Clip(
+                job_id=job.id,
+                rank=m["rank"],
+                start_sec=m["start_sec"],
+                end_sec=m["end_sec"],
+                virality_score=m["virality_score"],
+                hook_title=m["hook_title"],
+                title=m["title"],
+                description=m["description"],
+                hashtags=m["hashtags"],
+                tags=m.get("tags") or [],
+                seo=m.get("seo"),
+                reason=m["reason"],
+                caption_template=job.caption_template,
+                words=clip_words,
+                status="RENDERING",
             )
+            db.add(clip_obj)
+            created_clips.append(clip_obj)
+
+        # When Claude key is absent but Groq key is configured, enrich initial titles & descriptions via Groq.
+        if settings.GROQ_API_KEY and not settings.ANTHROPIC_API_KEY and created_clips:
+            from concurrent.futures import ThreadPoolExecutor
+            from app.services.seo import generate_seo
+
+            def _enrich(clip_item: Clip) -> tuple[Clip, dict | None]:
+                text_ = " ".join(str(w.get("word", "")).strip() for w in (clip_item.words or [])).strip()
+                if not text_:
+                    return clip_item, None
+                try:
+                    return clip_item, generate_seo(
+                        clip_text=text_,
+                        video_title=job.title or "",
+                        current_title=clip_item.title,
+                        reason=clip_item.reason,
+                        language=job.language or "en",
+                        api_key="",
+                        model=settings.CLAUDE_MODEL,
+                        groq_api_key=settings.GROQ_API_KEY,
+                    )
+                except Exception as exc:
+                    logger.debug("Initial Groq title/description enrichment skipped (%s)", exc)
+                    return clip_item, None
+
+            with ThreadPoolExecutor(max_workers=min(3, len(created_clips))) as pool:
+                for clip_item, res in pool.map(_enrich, created_clips):
+                    if res:
+                        clip_item.seo = res
+                        if res.get("titles"):
+                            clip_item.title = res["titles"][0][:95]
+                        if res.get("description"):
+                            clip_item.description = res["description"]
+                        if res.get("hashtags"):
+                            clip_item.hashtags = res["hashtags"]
+                        if res.get("tags"):
+                            clip_item.tags = res["tags"]
+
         db.commit()
 
     def _run_render() -> None:

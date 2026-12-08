@@ -44,8 +44,8 @@ export interface SeoSuggestions {
   description: string;
   tags: string[];
   hashtags: string[];
-  /** claude = written by Claude; basic = made from the clip's own words. */
-  source: 'claude' | 'basic';
+  /** claude = written by Claude; groq = written by Groq Llama; basic = made from the clip's own words. */
+  source: 'claude' | 'groq' | 'basic';
   note?: string | null;
   generated_at: string;
 }
