@@ -3,6 +3,7 @@ import {
   AudioWaveform,
   Layers,
   MessageSquare,
+  RotateCcw,
   Scissors,
   Sparkles,
   Trash2,
@@ -22,8 +23,12 @@ interface TimelineEditorProps {
   keeps: KeepRange[];
   playhead: number;
   volume: number;
+  hasCutsOrTrim?: boolean;
   onSeek: (time: number) => void;
   onSplitAtPlayhead: () => void;
+  onSetTrimIn: () => void;
+  onSetTrimOut: () => void;
+  onClearCutsAndTrim: () => void;
   onDeleteSection: () => void;
   onSilenceDetect: () => void;
   onAddSfx: () => void;
@@ -43,8 +48,12 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
   keeps,
   playhead,
   volume,
+  hasCutsOrTrim = false,
   onSeek,
   onSplitAtPlayhead,
+  onSetTrimIn,
+  onSetTrimOut,
+  onClearCutsAndTrim,
   onDeleteSection,
   onSilenceDetect,
   onAddSfx,
@@ -117,7 +126,27 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
             className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#e5e1e4] font-mono text-[11px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
           >
             <Scissors className="w-3.5 h-3.5 text-[#d2bbff]" />
-            <span>Split Clip at Playhead (S)</span>
+            <span>Split (S)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSetTrimIn}
+            title="Trim clip start to current playhead (I)"
+            className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#e5e1e4] font-mono text-[11px] flex items-center gap-1 transition-colors whitespace-nowrap"
+          >
+            <span className="text-[#4edea3] font-bold">[</span>
+            <span>Set In (I)</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onSetTrimOut}
+            title="Trim clip end to current playhead (O)"
+            className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#e5e1e4] font-mono text-[11px] flex items-center gap-1 transition-colors whitespace-nowrap"
+          >
+            <span>Set Out (O)</span>
+            <span className="text-[#4edea3] font-bold">]</span>
           </button>
 
           <button
@@ -156,6 +185,18 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
             <Layers className="w-3.5 h-3.5 text-amber-400" />
             <span>Add B-roll</span>
           </button>
+
+          {hasCutsOrTrim && (
+            <button
+              type="button"
+              onClick={onClearCutsAndTrim}
+              title="Remove all cuts and reset trim handles"
+              className="px-2.5 py-1 rounded bg-[#201f22] hover:bg-[#2a2a2c] text-[#ffb4ab] font-mono text-[11px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Restore cuts</span>
+            </button>
+          )}
 
           <div className="hidden sm:block h-4 w-px bg-[#353437]" />
 

@@ -49,6 +49,7 @@ from app.schemas import (
     EditorPreviewRequest,
     EditorPreviewResponse,
     JobOut,
+    JobUpdate,
     MomentSearchHit,
     MomentSearchRequest,
     MomentSearchResponse,
@@ -425,6 +426,18 @@ def retry_failed_job(job_id: str, db: Session = Depends(get_db)) -> JobOut:
     db.commit()
     db.refresh(job)
     _dispatch_job(job.id, start_stage=stage)
+    return JobOut.model_validate(job)
+
+
+@app.patch("/api/jobs/{job_id}", response_model=JobOut)
+def update_job(job_id: str, req: JobUpdate, db: Session = Depends(get_db)) -> JobOut:
+    """Update mutable project metadata such as title."""
+    job = db.scalar(select(Job).options(selectinload(Job.clips)).where(Job.id == job_id))
+    if not job:
+        raise HTTPException(status_code=404, detail="Job not found")
+    job.title = req.title
+    db.commit()
+    db.refresh(job)
     return JobOut.model_validate(job)
 
 

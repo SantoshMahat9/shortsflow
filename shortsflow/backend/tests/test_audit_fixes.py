@@ -335,3 +335,24 @@ def test_invalid_url_rejected_upfront():
     with pytest.raises(HTTPException) as exc:
         create_job_from_path_or_url(payload, db=None)  # type: ignore[arg-type]
     assert exc.value.status_code == 400
+
+
+def test_update_job_renames_project(tmp_path):
+    from pydantic import ValidationError
+    from app.main import update_job
+    from app.schemas import JobUpdate
+
+    Session, _ = _session(tmp_path)
+    with Session() as db:
+        db.add(Job(id="j1", title="Original Title", source_type="upload"))
+        db.commit()
+        updated = update_job("j1", JobUpdate(title="  Renamed Project  "), db=db)
+        assert updated.title == "Renamed Project"
+        assert db.get(Job, "j1").title == "Renamed Project"
+
+        with pytest.raises(HTTPException) as missing:
+            update_job("does-not-exist", JobUpdate(title="New"), db=db)
+        assert missing.value.status_code == 404
+
+    with pytest.raises(ValidationError):
+        JobUpdate(title="   ")

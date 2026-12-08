@@ -70,6 +70,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [moreClipsOpen, setMoreClipsOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [lastSavedClip, setLastSavedClip] = useState<ClipData>(activeClip);
   const [preview, setPreview] = useState<PreviewState>({ status: 'loading' });
 
   const [sfxAt, setSfxAt] = useState<number | null>(null);
@@ -132,7 +133,10 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
   useEffect(() => {
     setPlayhead(0);
     setSelectedIds([]);
-  }, [activeClip.id]);
+    setLastSavedClip((prev) => (prev.id === activeClip.id ? prev : activeClip));
+  }, [activeClip]);
+
+  const hasUnsavedChanges = activeClip !== lastSavedClip;
 
   // Uncut preview of the clip in the chosen layout. Captions and cuts are applied live in the player.
   const previewCenter = activeClip.reframeMode === 'manual' ? activeClip.manualCenterX : 0.5;
@@ -214,6 +218,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
     setIsSaving(true);
     try {
       await onSaveClip(clipRef.current);
+      setLastSavedClip(clipRef.current);
       onShowToast('Edits saved');
     } catch (err: unknown) {
       onShowToast(`NOT saved: ${err instanceof Error ? err.message : 'the backend did not respond'}`);
@@ -316,6 +321,23 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
     edit((prev) => ({ splitPoints: [...prev.splitPoints, playhead].sort((a, b) => a - b) }));
   };
 
+  const handleSetTrimIn = () => {
+    const nextStart = +Math.min(Math.max(0, playhead), activeClip.trimEnd - 1).toFixed(2);
+    edit(() => ({ trimStart: nextStart }));
+    onShowToast(`Trim In set to ${nextStart.toFixed(1)}s`);
+  };
+
+  const handleSetTrimOut = () => {
+    const nextEnd = +Math.max(Math.min(activeClip.duration, playhead), activeClip.trimStart + 1).toFixed(2);
+    edit(() => ({ trimEnd: nextEnd }));
+    onShowToast(`Trim Out set to ${nextEnd.toFixed(1)}s`);
+  };
+
+  const handleClearCutsAndTrim = () => {
+    edit((prev) => ({ cuts: [], splitPoints: [], trimStart: 0, trimEnd: prev.duration }));
+    onShowToast('Restored all cuts and trim range');
+  };
+
   /** Cut the part between the two split points around the playhead. */
   const handleDeleteSection = () => {
     if (activeClip.splitPoints.length === 0) {
@@ -374,6 +396,10 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
       if (target.tagName === 'BUTTON') target.blur(); // Space would also click the focused button
       run(togglePlay);
     } else if (key === 's') run(handleSplitAtPlayhead);
+    else if (key === 'i') run(handleSetTrimIn);
+    else if (key === 'o') run(handleSetTrimOut);
+    else if (e.key === 'Home') run(() => seek(clipRef.current.trimStart));
+    else if (e.key === 'End') run(() => seek(clipRef.current.trimEnd));
     else if (e.key === 'ArrowLeft') run(() => seek(playhead - 0.5));
     else if (e.key === 'ArrowRight') run(() => seek(playhead + 0.5));
     else if (e.key === 'Delete' && selectedIds.length > 0) run(() => handleToggleCutWords(selectedIds));
@@ -499,10 +525,15 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
             type="button"
             onClick={handleSave}
             disabled={isSaving}
-            className="px-3 py-1.5 rounded-lg bg-[#201f22] hover:bg-[#2a2a2c] text-[#ccc3d8] hover:text-[#e5e1e4] text-[12px] flex items-center gap-1.5 transition-colors whitespace-nowrap"
+            title={hasUnsavedChanges ? 'Unsaved changes (Ctrl+S)' : 'All edits saved (Ctrl+S)'}
+            className={`px-3 py-1.5 rounded-lg text-[12px] flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              hasUnsavedChanges
+                ? 'bg-[#2a2438] hover:bg-[#352c49] text-[#ede0ff] ring-1 ring-[#d2bbff]/45'
+                : 'bg-[#201f22] hover:bg-[#2a2a2c] text-[#ccc3d8] hover:text-[#e5e1e4]'
+            }`}
           >
             <Save className="w-3.5 h-3.5 text-[#4edea3]" />
-            <span>{isSaving ? 'Saving...' : 'Save'}</span>
+            <span>{isSaving ? 'Saving...' : hasUnsavedChanges ? 'Save*' : 'Saved'}</span>
           </button>
 
           <button
@@ -538,6 +569,21 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
         </div>
       </div>
 
+      <div className="px-4 lg:px-6 py-2 bg-[#161518] border-b border-[#4a4455]/15 flex flex-wrap items-center gap-2">
+        <span className="font-mono text-[10px] uppercase tracking-wider text-[#958da1]">Clip Title</span>
+        <input
+          type="text"
+          value={activeClip.title}
+          onChange={(e) => edit(() => ({ title: e.target.value }))}
+          maxLength={140}
+          aria-label="Clip title"
+          className="flex-1 min-w-[200px] max-w-xl bg-[#0e0e10] border border-[#4a4455]/30 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#e5e1e4] focus:outline-none focus:border-[#d2bbff]/60"
+        />
+        {hasUnsavedChanges && (
+          <span className="font-mono text-[10px] text-amber-300">Unsaved edits · press Ctrl+S</span>
+        )}
+      </div>
+
       {/* Primary 3-Column Studio Canvas */}
       <div className="grid grid-cols-12 gap-2 p-2 bg-[#0e0e10]">
         <TranscriptPanel
@@ -570,6 +616,7 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
           brandKit={brandKit}
           onTogglePlay={togglePlay}
           onStepFrame={(delta) => seek(playhead + delta)}
+          onSeek={seek}
           onToggleLoop={() => setIsLooping((l) => !l)}
           onChangeVolume={setVolume}
           onCycleSpeed={() =>
@@ -591,8 +638,16 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
         keeps={keeps}
         playhead={playhead}
         volume={volume}
+        hasCutsOrTrim={
+          activeClip.cuts.length > 0 ||
+          activeClip.trimStart > 0.05 ||
+          activeClip.trimEnd < activeClip.duration - 0.05
+        }
         onSeek={seek}
         onSplitAtPlayhead={handleSplitAtPlayhead}
+        onSetTrimIn={handleSetTrimIn}
+        onSetTrimOut={handleSetTrimOut}
+        onClearCutsAndTrim={handleClearCutsAndTrim}
         onDeleteSection={handleDeleteSection}
         onSilenceDetect={() => setSilenceModalOpen(true)}
         onAddSfx={() => setSfxAt(playhead)}

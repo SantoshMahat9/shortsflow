@@ -6,7 +6,9 @@ import {
   getAutomationSettings,
   getHealth,
   listJobs,
+  retryJob,
   updateAutomationSettings,
+  updateJob,
   uploadVideoJob,
 } from './api';
 import { AutopilotView } from './components/AutopilotView';
@@ -307,6 +309,25 @@ export default function App() {
                 setActiveJobId(id);
                 setActiveJobTitle(found?.title);
                 setActiveTab('results');
+              }}
+              onRenameJob={async (id, title) => {
+                try {
+                  const updated = await updateJob(id, { title });
+                  setJobs((prev) => prev.map((j) => (j.id === id ? updated : j)));
+                  if (activeJobId === id) setActiveJobTitle(updated.title);
+                  showToast('Project renamed');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Could not rename project');
+                }
+              }}
+              onRetryJob={async (id) => {
+                try {
+                  const updated = await retryJob(id);
+                  setJobs((prev) => prev.map((j) => (j.id === id ? updated : j)));
+                  showToast('Retrying project processing...');
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Could not retry project');
+                }
               }}
               onDeleteJob={async (id) => {
                 try {

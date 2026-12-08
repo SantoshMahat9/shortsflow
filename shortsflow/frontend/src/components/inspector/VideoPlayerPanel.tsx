@@ -3,6 +3,7 @@ import {
   Bookmark,
   Crop,
   Heart,
+  Layers,
   Loader2,
   Maximize2,
   MessageCircle,
@@ -40,6 +41,7 @@ interface VideoPlayerPanelProps {
   brandKit: BrandKitConfig;
   onTogglePlay: () => void;
   onStepFrame: (deltaSeconds: number) => void;
+  onSeek: (timeSeconds: number) => void;
   onToggleLoop: () => void;
   onChangeVolume: (vol: number) => void;
   onCycleSpeed: () => void;
@@ -68,6 +70,7 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
   brandKit,
   onTogglePlay,
   onStepFrame,
+  onSeek,
   onToggleLoop,
   onChangeVolume,
   onCycleSpeed,
@@ -153,6 +156,13 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
           ) : (
             <img src={brollUrl} alt={activeBroll.label} className="absolute inset-0 w-full h-full object-cover" />
           ))}
+
+        {activeBroll && (
+          <div className="absolute top-3 left-3 inline-flex items-center gap-1 rounded-full bg-amber-500/85 px-2 py-0.5 text-[10px] font-mono font-bold text-black shadow pointer-events-none">
+            <Layers className="w-3 h-3" />
+            <span className="truncate max-w-[140px]">B-ROLL · {activeBroll.label}</span>
+          </div>
+        )}
 
         {/* Watermark if enabled in Brand Kit */}
         {brandKit.watermarkEnabled && brandKit.watermarkText && (
@@ -314,96 +324,117 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
       )}
 
       {/* Playback Controller Dock */}
-      <div className="w-full bg-[#0e0e10] rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 mt-2 ring-1 ring-[#4a4455]/25">
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => onStepFrame(-0.5)}
-            title="Step Back 0.5s"
-            aria-label="Step back"
-            className="p-1.5 rounded text-[#958da1] hover:text-[#e5e1e4] transition-colors"
-          >
-            <SkipBack className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onTogglePlay}
-            disabled={preview.status !== 'ready'}
-            aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
-            className="disabled:opacity-40 w-9 h-9 rounded-lg bg-[#d2bbff] text-[#3f008e] flex items-center justify-center hover:scale-105 active:scale-95 transition-all shadow-[0_0_12px_rgba(210,187,255,0.4)]"
-          >
-            {isPlaying ? (
-              <Pause className="w-4 h-4 fill-current" />
-            ) : (
-              <Play className="w-4 h-4 fill-current ml-0.5" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onStepFrame(0.5)}
-            title="Step Forward 0.5s"
-            aria-label="Step forward"
-            className="p-1.5 rounded text-[#958da1] hover:text-[#e5e1e4] transition-colors"
-          >
-            <SkipForward className="w-4 h-4" />
-          </button>
+      <div className="w-full bg-[#0e0e10] rounded-xl px-4 py-2.5 flex flex-col gap-2 mt-2 ring-1 ring-[#4a4455]/25">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[10px] text-[#958da1] tabular-nums w-10">
+            {formatTimecode(playhead)}
+          </span>
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.1, clip.duration)}
+            step={0.05}
+            value={Math.min(playhead, clip.duration)}
+            onChange={(e) => onSeek(parseFloat(e.target.value))}
+            aria-label="Scrub clip playback"
+            className="flex-1 h-1.5 accent-[#d2bbff] cursor-pointer"
+          />
+          <span className="font-mono text-[10px] text-[#958da1] tabular-nums w-10 text-right">
+            {formatTimecode(clip.duration)}
+          </span>
         </div>
 
-        {/* Timecode Counter */}
-        <div className="flex items-center gap-1.5 font-mono text-[13px] tabular-nums">
-          <span className="text-[#d2bbff] font-bold">{formatTimecode(outTime)}</span>
-          <span className="text-[#958da1]">/</span>
-          <span className="text-[#ccc3d8]">{formatTimecode(editedDuration(keeps))}</span>
-        </div>
-
-        {/* Utilities */}
-        <div className="flex items-center gap-2 text-[#958da1]">
-          <button
-            type="button"
-            onClick={onToggleLoop}
-            title="Toggle Loop Playback"
-            aria-pressed={isLooping}
-            className={`p-1 rounded transition-colors ${
-              isLooping ? 'text-[#d2bbff]' : 'text-[#958da1] hover:text-[#e5e1e4]'
-            }`}
-          >
-            <Repeat className="w-4 h-4" />
-          </button>
-
-          <div className="hidden sm:flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => onChangeVolume(volume > 0 ? 0 : 0.8)}
-              aria-label={volume > 0 ? 'Mute audio' : 'Unmute audio'}
-              className="hover:text-[#e5e1e4]"
+              onClick={() => onStepFrame(-0.5)}
+              title="Step Back 0.5s (Left Arrow)"
+              aria-label="Step back"
+              className="p-1.5 rounded text-[#958da1] hover:text-[#e5e1e4] transition-colors"
             >
-              {volume > 0 ? (
-                <Volume2 className="w-4 h-4" />
+              <SkipBack className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={onTogglePlay}
+              disabled={preview.status !== 'ready'}
+              aria-label={isPlaying ? 'Pause preview' : 'Play preview'}
+              className="disabled:opacity-40 w-9 h-9 rounded-lg bg-[#d2bbff] text-[#3f008e] flex items-center justify-center hover:scale-105 active:scale-95 transition-all shadow-[0_0_12px_rgba(210,187,255,0.4)]"
+            >
+              {isPlaying ? (
+                <Pause className="w-4 h-4 fill-current" />
               ) : (
-                <VolumeX className="w-4 h-4 text-[#ffb4ab]" />
+                <Play className="w-4 h-4 fill-current ml-0.5" />
               )}
             </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={volume}
-              onChange={(e) => onChangeVolume(parseFloat(e.target.value))}
-              aria-label="Preview volume"
-              className="w-14 accent-[#d2bbff] cursor-pointer h-1"
-            />
+
+            <button
+              type="button"
+              onClick={() => onStepFrame(0.5)}
+              title="Step Forward 0.5s (Right Arrow)"
+              aria-label="Step forward"
+              className="p-1.5 rounded text-[#958da1] hover:text-[#e5e1e4] transition-colors"
+            >
+              <SkipForward className="w-4 h-4" />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onCycleSpeed}
-            className="px-2 py-0.5 rounded bg-[#201f22] text-[#ccc3d8] hover:text-[#e5e1e4] font-mono text-[11px] tabular-nums whitespace-nowrap"
-          >
-            {playbackSpeed.toFixed(playbackSpeed % 1 === 0 ? 1 : 2)}x
-          </button>
+          {/* Timecode Counter */}
+          <div className="flex items-center gap-1.5 font-mono text-[13px] tabular-nums">
+            <span className="text-[#d2bbff] font-bold">{formatTimecode(outTime)}</span>
+            <span className="text-[#958da1]">/</span>
+            <span className="text-[#ccc3d8]">{formatTimecode(editedDuration(keeps))}</span>
+          </div>
+
+          {/* Utilities */}
+          <div className="flex items-center gap-2 text-[#958da1]">
+            <button
+              type="button"
+              onClick={onToggleLoop}
+              title="Toggle Loop Playback"
+              aria-pressed={isLooping}
+              className={`p-1 rounded transition-colors ${
+                isLooping ? 'text-[#d2bbff]' : 'text-[#958da1] hover:text-[#e5e1e4]'
+              }`}
+            >
+              <Repeat className="w-4 h-4" />
+            </button>
+
+            <div className="hidden sm:flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onChangeVolume(volume > 0 ? 0 : 0.8)}
+                aria-label={volume > 0 ? 'Mute audio' : 'Unmute audio'}
+                className="hover:text-[#e5e1e4]"
+              >
+                {volume > 0 ? (
+                  <Volume2 className="w-4 h-4" />
+                ) : (
+                  <VolumeX className="w-4 h-4 text-[#ffb4ab]" />
+                )}
+              </button>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.05}
+                value={volume}
+                onChange={(e) => onChangeVolume(parseFloat(e.target.value))}
+                aria-label="Preview volume"
+                className="w-14 accent-[#d2bbff] cursor-pointer h-1"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={onCycleSpeed}
+              className="px-2 py-0.5 rounded bg-[#201f22] text-[#ccc3d8] hover:text-[#e5e1e4] font-mono text-[11px] tabular-nums whitespace-nowrap"
+            >
+              {playbackSpeed.toFixed(playbackSpeed % 1 === 0 ? 1 : 2)}x
+            </button>
+          </div>
         </div>
       </div>
 

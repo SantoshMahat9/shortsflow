@@ -39,6 +39,18 @@ class ClipUpdate(BaseModel):
     approved: bool | None = None
 
 
+class JobUpdate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def _clean_title(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Title cannot be empty")
+        return cleaned
+
+
 class ClipRerenderRequest(BaseModel):
     caption_template: CaptionTemplateId | None = None
     hook_title: str | None = None

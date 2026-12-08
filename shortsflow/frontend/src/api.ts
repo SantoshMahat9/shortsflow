@@ -177,6 +177,16 @@ export async function retryJob(jobId: string): Promise<JobRecord> {
   return res.json();
 }
 
+export async function updateJob(jobId: string, patch: { title: string }): Promise<JobRecord> {
+  const res = await apiFetch(`${API_BASE}/api/jobs/${jobId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) await throwApiError(res, 'Failed to rename project');
+  return res.json();
+}
+
 export async function updateClip(
   clipId: string,
   patch: Partial<Pick<ClipRecord, 'title' | 'description' | 'hashtags' | 'tags' | 'hook_title' | 'caption_template' | 'approved'>>
