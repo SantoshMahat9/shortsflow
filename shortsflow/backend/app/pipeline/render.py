@@ -143,13 +143,14 @@ def render_single_clip(
     crop_filter: str,
     ass_content: str,
     output_mp4: Path,
-    thumb_jpg: Path,
+    thumb_jpg: Path | None,
     work_dir: Path,
     clip_id: str,
     subtitle_mode: str = "generate",
     out_w: int = 1080,
     out_h: int = 1920,
     fps: int = 30,
+    preview_mode: bool = False,
 ) -> tuple[Path, Path | None]:
     """
     Render one vertical Short with burned ASS captions using veryfast/crf 23.
@@ -157,7 +158,8 @@ def render_single_clip(
     """
     ffmpeg_bin, _ = resolve_ffmpeg_binaries()
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
-    thumb_jpg.parent.mkdir(parents=True, exist_ok=True)
+    if thumb_jpg is not None:
+        thumb_jpg.parent.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
     duration = max(0.5, end_sec - start_sec)
@@ -188,7 +190,12 @@ def render_single_clip(
             "-c:v", enc,
         ]
         if enc == "libx264":
-            cmd.extend(_low_mem_x264_args())
+            if preview_mode:
+                cmd.extend(["-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p"])
+                if low_mem:
+                    cmd.extend(["-threads", "1", "-x264-params", "rc-lookahead=4:sync-lookahead=0:threads=1"])
+            else:
+                cmd.extend(_low_mem_x264_args())
         elif enc == "h264_nvenc":
             cmd.extend(["-preset", "p2", "-cq", "23", "-pix_fmt", "yuv420p"])
         else:
@@ -203,6 +210,9 @@ def render_single_clip(
         raise RuntimeError(f"FFmpeg clip render failed: {proc.stderr.strip()[-400:]}")
 
     verify_rendered_video(output_mp4, expected_w=out_w, expected_h=out_h)
+
+    if thumb_jpg is None:
+        return output_mp4, None
 
     # Extract poster thumbnail
     thumb_proc = subprocess.run(

@@ -102,5 +102,6 @@ export async function saveStudioClip(clip: ClipData): Promise<ClipRecord> {
     },
     trim_start: clip.trimStart,
     trim_end: clip.trimEnd,
+    title: clip.title,
   });
 }

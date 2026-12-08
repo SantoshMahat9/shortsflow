@@ -138,7 +138,15 @@ export default function App() {
   };
 
   const handleSaveStudioClip = useCallback(async (clip: ClipData) => {
-    studioRecords.current.set(clip.id, await saveStudioClip(clip));
+    const updated = await saveStudioClip(clip);
+    studioRecords.current.set(clip.id, updated);
+    setJobs((prev) =>
+      prev.map((j) =>
+        j.id === updated.job_id
+          ? { ...j, clips: j.clips.map((c) => (c.id === updated.id ? updated : c)) }
+          : j
+      )
+    );
   }, []);
 
   const refreshJobs = async () => {

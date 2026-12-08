@@ -265,12 +265,14 @@ export async function saveClipEditorState(
 /** Uncut, caption-free low-res render the editor plays; cached by the backend per layout. */
 export async function renderEditorPreview(
   clipId: string,
-  options: { aspect_ratio: string; reframe_mode: string; manual_center_x: number; subtitle_mode: SubtitleMode }
+  options: { aspect_ratio: string; reframe_mode: string; manual_center_x: number; subtitle_mode: SubtitleMode },
+  signal?: AbortSignal
 ): Promise<{ video_url: string; duration: number; note: string | null }> {
   const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/editor-preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(options),
+    signal,
   });
   if (!res.ok) await throwApiError(res, 'Preview failed');
   return res.json();

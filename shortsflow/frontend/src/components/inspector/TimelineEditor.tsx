@@ -76,9 +76,18 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
     return (relX / usableWidth) * clip.duration;
   };
 
+  const capturePointer = (pointerId: number) => {
+    try {
+      trackContainerRef.current?.setPointerCapture(pointerId);
+    } catch {
+      // Ignore synthetic events without an active pointer.
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('button')) return;
     scrubbingRef.current = true;
+    capturePointer(e.pointerId);
     onSeek(timeFromClientX(e.clientX));
   };
 
@@ -86,9 +95,13 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
     if (draggingTrimRef.current) {
       const t = timeFromClientX(e.clientX);
       if (draggingTrimRef.current === 'start') {
-        onChangeTrim(Math.min(t, clip.trimEnd - 1), clip.trimEnd);
+        const nextStart = +Math.max(0, Math.min(t, clip.trimEnd - 1)).toFixed(2);
+        onChangeTrim(nextStart, clip.trimEnd);
+        onSeek(nextStart);
       } else {
-        onChangeTrim(clip.trimStart, Math.max(t, clip.trimStart + 1));
+        const nextEnd = +Math.min(clip.duration, Math.max(t, clip.trimStart + 1)).toFixed(2);
+        onChangeTrim(clip.trimStart, nextEnd);
+        onSeek(nextEnd);
       }
       return;
     }
@@ -97,9 +110,16 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     scrubbingRef.current = false;
     draggingTrimRef.current = null;
+    try {
+      if (trackContainerRef.current?.hasPointerCapture(e.pointerId)) {
+        trackContainerRef.current.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore if pointer capture is already released.
+    }
   };
 
   const rulerTicks = useMemo(() => {
@@ -201,7 +221,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
           <div className="hidden sm:block h-4 w-px bg-[#353437]" />
 
           <span className="font-mono text-[11px] text-[#958da1] tabular-nums">
-            {clip.duration.toFixed(1)}s clip, {editedDuration(keeps).toFixed(1)}s after edits
+            {editedDuration(keeps).toFixed(1)}s kept · In {clip.trimStart.toFixed(1)}s – Out {clip.trimEnd.toFixed(1)}s
           </span>
         </div>
 
@@ -246,9 +266,9 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerLeave={handlePointerUp}
+          onPointerCancel={handlePointerUp}
           style={{ minWidth: `max(760px, ${zoom}%)` }} // phones scroll the timeline sideways
-          className="relative w-full bg-[#0e0e10] rounded-xl p-3 flex flex-col gap-2 select-none cursor-pointer"
+          className="relative w-full bg-[#0e0e10] rounded-xl p-3 flex flex-col gap-2 select-none cursor-pointer touch-none"
         >
           {/* Timecode Ruler */}
           <div className="relative h-5 flex items-end justify-between font-mono text-[9px] text-[#958da1] pl-[180px] border-b border-[#353437]/60 pb-1 tabular-nums">
@@ -283,12 +303,26 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
             </div>
 
             <div className="relative flex-1 h-full flex items-center">
+              {/* Trimmed-out regions */}
+              {trimStartPct > 0.2 && (
+                <div
+                  style={{ left: 0, width: `${trimStartPct}%` }}
+                  className="absolute top-0 bottom-0 bg-black/70 pointer-events-none z-10 border-r border-[#d2bbff]/40"
+                />
+              )}
+              {trimEndPct < 99.8 && (
+                <div
+                  style={{ left: `${trimEndPct}%`, width: `${Math.max(0, 100 - trimEndPct)}%` }}
+                  className="absolute top-0 bottom-0 bg-black/70 pointer-events-none z-10 border-l border-[#d2bbff]/40"
+                />
+              )}
+
               {/* Filmstrip */}
               <div
                 className="relative h-9 rounded bg-[#2a2a2c] overflow-hidden flex items-center gap-0.5 px-1"
                 style={{
                   marginLeft: `${trimStartPct}%`,
-                  width: `${Math.max(8, trimEndPct - trimStartPct)}%`,
+                  width: `${Math.max(1, trimEndPct - trimStartPct)}%`,
                 }}
               >
                 {clip.thumbnailUrl &&
@@ -307,6 +341,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     draggingTrimRef.current = 'start';
+                    capturePointer(e.pointerId);
                   }}
                   title="Drag to trim start"
                   className="absolute left-0 top-0 bottom-0 w-3 touch-none bg-[#d2bbff] cursor-ew-resize flex items-center justify-center z-20"
@@ -319,6 +354,7 @@ export const TimelineEditor: React.FC<TimelineEditorProps> = ({
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     draggingTrimRef.current = 'end';
+                    capturePointer(e.pointerId);
                   }}
                   title="Drag to trim end"
                   className="absolute right-0 top-0 bottom-0 w-3 touch-none bg-[#d2bbff] cursor-ew-resize flex items-center justify-center z-20"

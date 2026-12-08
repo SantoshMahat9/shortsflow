@@ -567,13 +567,20 @@ def detect_clip_silence(
     if not job or not job.video_path:
         raise HTTPException(status_code=404, detail="Job or video not found")
 
-    src_video = settings.resolve_path(job.video_path)
-    if not src_video.exists():
+    src_video = settings.resolve_path(job.video_path) if job.video_path else None
+    target_path = src_video if (src_video and src_video.exists()) else None
+    audio_start = clip.start_sec
+    if target_path is None and clip.video_path:
+        clip_file = settings.resolve_path(clip.video_path)
+        if clip_file.exists():
+            target_path = clip_file
+            audio_start = 0.0
+    if target_path is None:
         raise HTTPException(status_code=404, detail="Source video is no longer on disk")
 
     intervals, total_sec = detect_silence_intervals(
-        video_or_audio_path=src_video,
-        start_sec=clip.start_sec,
+        video_or_audio_path=target_path,
+        start_sec=audio_start,
         duration=max(0.5, clip.end_sec - clip.start_sec),
     )
     return SilenceDetectResponse(
@@ -714,19 +721,25 @@ def render_editor_preview(
     if not clip:
         raise HTTPException(status_code=404, detail="Clip not found")
     job = db.get(Job, clip.job_id)
-    if not job or not job.video_path:
-        raise HTTPException(status_code=404, detail="Job or source video not found")
-    src_video = settings.resolve_path(job.video_path)
-    if not src_video.exists():
+    src_video = settings.resolve_path(job.video_path) if (job and job.video_path) else None
+    if not src_video or not src_video.exists():
+        if clip.video_path:
+            rendered_file = settings.resolve_path(clip.video_path)
+            if rendered_file.exists():
+                return EditorPreviewResponse(
+                    video_url=f"/api/media/{clip.video_path}",
+                    duration=round(clip.end_sec - clip.start_sec, 3),
+                    note="Original source video is missing; previewing the saved Short render.",
+                )
         raise HTTPException(status_code=404, detail="Source video is no longer on disk")
 
     reframe = payload.reframe_mode
     if reframe in ("split", "gaming") and payload.aspect_ratio != "9:16":
         reframe = "fit"
     center = round(payload.manual_center_x, 2) if reframe == "manual" else 0.5
-    out_w, out_h = {"9:16": (540, 960), "1:1": (540, 540), "16:9": (960, 540)}[payload.aspect_ratio]
+    out_w, out_h = {"9:16": (360, 640), "1:1": (360, 360), "16:9": (640, 360)}[payload.aspect_ratio]
     key = hashlib.sha1(
-        f"v2|{clip.start_sec}|{clip.end_sec}|{payload.aspect_ratio}|{reframe}|{center}|"
+        f"v3|{clip.start_sec}|{clip.end_sec}|{payload.aspect_ratio}|{reframe}|{center}|"
         f"{payload.subtitle_mode == 'original'}".encode()
     ).hexdigest()[:10]
     rel_mp4 = f"clips/{job.id}/{clip.id}_preview_{key}.mp4"
@@ -743,19 +756,17 @@ def render_editor_preview(
         )
         # Render under a unique name, then move into place, so a half-written file is never served.
         tmp = abs_mp4.with_name(f"{abs_mp4.stem}_{uuid.uuid4().hex[:6]}.tmp.mp4")
-        tmp_jpg = tmp.with_suffix(".jpg")
         try:
             render_single_clip(
                 source_video=src_video, start_sec=clip.start_sec, end_sec=clip.end_sec,
-                crop_filter=crop_filter, ass_content="", output_mp4=tmp, thumb_jpg=tmp_jpg,
+                crop_filter=crop_filter, ass_content="", output_mp4=tmp, thumb_jpg=None,
                 work_dir=settings.storage_root / "work" / job.id, clip_id=clip.id,
-                out_w=out_w, out_h=out_h,
+                out_w=out_w, out_h=out_h, fps=24, preview_mode=True,
             )
             if not abs_mp4.exists():  # an identical request may have finished first
                 tmp.replace(abs_mp4)
         finally:
             tmp.unlink(missing_ok=True)
-            tmp_jpg.unlink(missing_ok=True)
     return EditorPreviewResponse(
         video_url=f"/api/media/{rel_mp4}", duration=round(clip.end_sec - clip.start_sec, 3), note=note,
     )

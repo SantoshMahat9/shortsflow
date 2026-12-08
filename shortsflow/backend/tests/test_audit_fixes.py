@@ -356,3 +356,32 @@ def test_update_job_renames_project(tmp_path):
 
     with pytest.raises(ValidationError):
         JobUpdate(title="   ")
+
+
+def test_editor_preview_falls_back_to_rendered_clip_when_source_missing(tmp_path):
+    from app.main import render_editor_preview, save_clip_editor_state
+    from app.schemas import EditorPreviewRequest, SaveEditorStateRequest
+
+    Session, settings = _session(tmp_path)
+    clip_file = tmp_path / "clips" / "j1" / "c1.mp4"
+    clip_file.parent.mkdir(parents=True)
+    clip_file.write_bytes(b"rendered-clip-bytes")
+
+    with Session() as db:
+        db.add(Job(id="j1", title="V", source_type="upload", video_path="jobs/j1/deleted_source.mp4"))
+        db.add(Clip(id="c1", job_id="j1", start_sec=10.0, end_sec=25.0, title="Old Title", video_path="clips/j1/c1.mp4"))
+        db.commit()
+
+        preview = render_editor_preview("c1", EditorPreviewRequest(), db=db, settings=settings)
+        assert preview.video_url == "/api/media/clips/j1/c1.mp4"
+        assert preview.duration == 15.0
+        assert preview.note and "saved Short" in preview.note
+
+        saved = save_clip_editor_state(
+            "c1",
+            SaveEditorStateRequest(editor_state={"version": 2, "cuts": []}, trim_start=1.5, trim_end=12.0, title="Edited Title"),
+            db=db,
+        )
+        assert saved.title == "Edited Title"
+        assert saved.editor_state["trim_start"] == 1.5
+        assert saved.editor_state["trim_end"] == 12.0

@@ -455,18 +455,30 @@ export const VideoPlayerPanel: React.FC<VideoPlayerPanelProps> = ({
             </button>
           </div>
           {renderViewport(true)}
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={onTogglePlay}
-              className="px-4 py-2 rounded-lg bg-[#d2bbff] text-[#3f008e] text-[13px] font-semibold flex items-center gap-1.5"
-            >
-              {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-              {isPlaying ? 'Pause' : 'Play'}
-            </button>
-            <span className="font-mono text-[13px] text-[#ccc3d8] tabular-nums">
-              {formatTimecode(outTime)} / {formatTimecode(editedDuration(keeps))}
-            </span>
+          <div className="w-full max-w-md flex flex-col gap-2">
+            <input
+              type="range"
+              min={0}
+              max={Math.max(0.1, clip.duration)}
+              step={0.05}
+              value={Math.min(playhead, clip.duration)}
+              onChange={(e) => onSeek(parseFloat(e.target.value))}
+              aria-label="Scrub fullscreen playback"
+              className="w-full h-1.5 accent-[#d2bbff] cursor-pointer"
+            />
+            <div className="flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                className="px-4 py-2 rounded-lg bg-[#d2bbff] text-[#3f008e] text-[13px] font-semibold flex items-center gap-1.5"
+              >
+                {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                {isPlaying ? 'Pause' : 'Play'}
+              </button>
+              <span className="font-mono text-[13px] text-[#ccc3d8] tabular-nums">
+                {formatTimecode(outTime)} / {formatTimecode(editedDuration(keeps))}
+              </span>
+            </div>
           </div>
         </div>
       )}

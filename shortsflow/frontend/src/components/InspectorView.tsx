@@ -131,34 +131,54 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
   };
 
   useEffect(() => {
-    setPlayhead(0);
+    setPlayhead(activeClip.trimStart > 0 ? activeClip.trimStart : 0);
     setSelectedIds([]);
-    setLastSavedClip((prev) => (prev.id === activeClip.id ? prev : activeClip));
-  }, [activeClip]);
+    setLastSavedClip(activeClip);
+  }, [activeClip.id]);
 
   const hasUnsavedChanges = activeClip !== lastSavedClip;
 
   // Uncut preview of the clip in the chosen layout. Captions and cuts are applied live in the player.
   const previewCenter = activeClip.reframeMode === 'manual' ? activeClip.manualCenterX : 0.5;
+  const previewCacheRef = useRef<Map<string, PreviewState>>(new Map());
   useEffect(() => {
+    const cacheKey = `${activeClip.id}|${activeClip.aspectRatio}|${activeClip.reframeMode}|${activeClip.subtitleMode}|${previewCenter.toFixed(2)}`;
+    const cached = previewCacheRef.current.get(cacheKey);
+    if (cached) {
+      setPreview(cached);
+      return;
+    }
     let stale = false;
+    const controller = new AbortController();
     setIsPlaying(false);
     setPreview({ status: 'loading' });
+    const delayMs = activeClip.reframeMode === 'manual' ? 320 : 100;
     const timer = window.setTimeout(async () => {
       try {
-        const res = await renderEditorPreview(activeClip.id, {
-          aspect_ratio: activeClip.aspectRatio,
-          reframe_mode: activeClip.reframeMode,
-          manual_center_x: previewCenter,
-          subtitle_mode: activeClip.subtitleMode,
-        });
-        if (!stale) setPreview({ status: 'ready', url: `${API_BASE}${res.video_url}`, note: res.note });
+        const res = await renderEditorPreview(
+          activeClip.id,
+          {
+            aspect_ratio: activeClip.aspectRatio,
+            reframe_mode: activeClip.reframeMode,
+            manual_center_x: previewCenter,
+            subtitle_mode: activeClip.subtitleMode,
+          },
+          controller.signal
+        );
+        if (!stale) {
+          const nextState: PreviewState = { status: 'ready', url: `${API_BASE}${res.video_url}`, note: res.note };
+          previewCacheRef.current.set(cacheKey, nextState);
+          setPreview(nextState);
+        }
       } catch (err: unknown) {
-        if (!stale) setPreview({ status: 'error', message: err instanceof Error ? err.message : 'Preview failed' });
+        if (!stale && !(err instanceof DOMException && err.name === 'AbortError')) {
+          setPreview({ status: 'error', message: err instanceof Error ? err.message : 'Preview failed' });
+        }
       }
-    }, 400);
+    }, delayMs);
     return () => {
       stale = true;
+      controller.abort();
       window.clearTimeout(timer);
     };
   }, [activeClip.id, activeClip.aspectRatio, activeClip.reframeMode, activeClip.subtitleMode, previewCenter]);
@@ -169,7 +189,9 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
       return;
     }
     if (preview.status !== 'ready' || keeps.length === 0) return;
-    if (nextKeptTime(playhead + 0.05, keeps) === null) seek(keeps[0].start);
+    const next = nextKeptTime(playhead, keeps);
+    if (next === null) seek(keeps[0].start);
+    else if (Math.abs(next - playhead) > 0.02) seek(next);
     setIsPlaying(true);
   };
 
@@ -196,10 +218,12 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
           }
           last = ranges[0].start;
           v.currentTime = last;
+          setPlayhead(last);
           v.play().catch(() => setIsPlaying(false));
         } else if (next > t + 0.01) {
           last = next;
           v.currentTime = next;
+          setPlayhead(next);
         } else {
           clip.sfxMarkers.forEach((m) => {
             if (last < m.time && t >= m.time) playSfxPreview(m.type, volume);
@@ -256,7 +280,11 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
     const start = words[0].start;
     const end = words[words.length - 1].end;
     if (words.every((w) => !isWordKept(w, keeps))) {
-      edit((prev) => ({ cuts: restoreRange(prev.cuts, start, end) }));
+      edit((prev) => ({
+        cuts: restoreRange(prev.cuts, start, end),
+        trimStart: Math.min(prev.trimStart, start),
+        trimEnd: Math.max(prev.trimEnd, end),
+      }));
     } else {
       edit((prev) => ({ cuts: [...prev.cuts, newCut(start, end, 'manual')] }));
     }
@@ -338,10 +366,14 @@ export const InspectorView: React.FC<InspectorViewProps> = ({
     onShowToast('Restored all cuts and trim range');
   };
 
-  /** Cut the part between the two split points around the playhead. */
+  /** Cut the part between the two split points around the playhead (or cut selected words if no splits exist). */
   const handleDeleteSection = () => {
     if (activeClip.splitPoints.length === 0) {
-      onShowToast('Split the clip first, then delete the section under the playhead');
+      if (selectedIds.length > 0) {
+        handleToggleCutWords(selectedIds);
+        return;
+      }
+      onShowToast('Split the clip (S) first, or select words in the transcript to cut');
       return;
     }
     const edges = [
