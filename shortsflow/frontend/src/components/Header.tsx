@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, Plus, Sparkles } from 'lucide-react';
+import { Download, Moon, Plus, Sparkles, Sun } from 'lucide-react';
 import type { HealthInfo, NavTab } from '../types';
 import { AccountMenu } from './AccountMenu';
 import { BrandLogo } from './BrandLogo';
@@ -8,25 +8,30 @@ interface HeaderProps {
   activeTab: NavTab;
   activeJobTitle?: string;
   health: HealthInfo | null;
+  theme: 'dark' | 'light';
+  onToggleTheme: () => void;
   onNewJob: () => void;
   onOpenPresets?: () => void;
   onOpenExport?: () => void;
 }
 
 const LABELS: Record<NavTab, string> = {
-  create: 'Fast Clip Pipeline',
+  dashboard: 'Automation Dashboard',
+  create: 'Create Shorts',
   library: 'Projects Library',
   results: 'Clip Studio',
   inspector: 'Clip Editor',
   brandkit: 'Brand Kit Studio',
-  calendar: 'YouTube Schedule',
-  autopilot: 'Folder Autopilot',
+  calendar: 'YouTube Schedule & Upload History',
+  autopilot: 'Automation & API Settings',
 };
 
 export const Header: React.FC<HeaderProps> = ({
   activeTab,
   activeJobTitle,
   health,
+  theme,
+  onToggleTheme,
   onNewJob,
   onOpenPresets,
   onOpenExport,
@@ -81,6 +86,15 @@ export const Header: React.FC<HeaderProps> = ({
             Export
           </button>
         )}
+        <button
+          type="button"
+          onClick={onToggleTheme}
+          title={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          aria-label={theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+          className="inline-flex items-center justify-center rounded-lg border border-outline-variant/25 bg-surface-container p-2 text-on-surface-variant hover:text-on-surface hover:bg-surface-container-high transition cursor-pointer"
+        >
+          {theme === 'dark' ? <Sun className="h-3.5 w-3.5 text-amber-300" /> : <Moon className="h-3.5 w-3.5 text-primary" />}
+        </button>
         <button
           type="button"
           onClick={onNewJob}

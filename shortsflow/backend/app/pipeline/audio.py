@@ -193,3 +193,46 @@ def download_owned_url(
         errors = [ln for ln in tail if "ERROR" in ln] or list(tail)[-5:]
         raise RuntimeError("yt-dlp download failed: " + " | ".join(errors)[-600:])
     return output_path
+
+
+def probe_url_metadata(url: str) -> dict:
+    """Inspect a public/authorized video URL via yt-dlp without downloading the media."""
+    cleaned = (url or "").strip()
+    if not re.match(r"^https?://", cleaned, flags=re.IGNORECASE):
+        raise ValueError("Enter a valid URL starting with http:// or https://")
+
+    cmd = [
+        *resolve_ytdlp_cmd(),
+        "--no-playlist",
+        "--dump-single-json",
+        "--no-download",
+        "--skip-download",
+        "--no-warnings",
+        cleaned,
+    ]
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=25,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "").strip().splitlines()
+        msg = err[-1] if err else "Could not inspect URL metadata"
+        raise RuntimeError(msg[:400])
+    try:
+        info = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Invalid metadata response from video source") from exc
+
+    return {
+        "url": cleaned,
+        "title": str(info.get("title") or "Imported Video")[:200],
+        "thumbnail_url": info.get("thumbnail") or None,
+        "duration_sec": float(info["duration"]) if info.get("duration") else None,
+        "uploader": str(info.get("uploader") or info.get("channel") or "")[:120] or None,
+        "extractor": str(info.get("extractor_key") or info.get("extractor") or "")[:64] or None,
+    }

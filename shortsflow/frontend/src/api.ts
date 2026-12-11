@@ -4,9 +4,12 @@ import type {
   CaptionTemplateId,
   ClipLengthPreset,
   ClipRecord,
+  DashboardSummary,
   HealthInfo,
   JobRecord,
   MomentSearchResponse,
+  PrivacyStatus,
+  ProbeUrlResult,
   SeoSuggestions,
   SubtitleMode,
   YouTubeStatus,
@@ -124,6 +127,8 @@ export async function uploadVideoJob(params: {
   language: string;
   subtitleMode?: SubtitleMode;
   reframeMode?: ReframeLayout;
+  autoPublish?: boolean;
+  privacyStatus?: PrivacyStatus;
   rightsConfirmed: boolean;
 }): Promise<JobRecord> {
   const form = new FormData();
@@ -134,6 +139,8 @@ export async function uploadVideoJob(params: {
   form.append('language', params.language);
   form.append('subtitle_mode', params.subtitleMode ?? 'replace');
   form.append('reframe_mode', params.reframeMode ?? 'single');
+  form.append('auto_publish', String(Boolean(params.autoPublish)));
+  form.append('privacy_status', params.privacyStatus ?? 'public');
   form.append('rights_confirmed', String(params.rightsConfirmed));
 
   const res = await apiFetch(`${API_BASE}/api/jobs/upload`, { method: 'POST', body: form });
@@ -141,9 +148,20 @@ export async function uploadVideoJob(params: {
   return res.json();
 }
 
+export async function probeJobUrl(url: string): Promise<ProbeUrlResult> {
+  const res = await apiFetch(`${API_BASE}/api/jobs/probe-url`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  if (!res.ok) await throwApiError(res, 'Could not preview video URL');
+  return res.json();
+}
+
 export async function createJobFromPathOrUrl(params: {
   sourceType: 'local_path' | 'url';
   sourceInput: string;
+  title?: string;
   rightsConfirmed: boolean;
   numClips: number;
   clipLength: ClipLengthPreset;
@@ -151,6 +169,9 @@ export async function createJobFromPathOrUrl(params: {
   language: string;
   subtitleMode?: SubtitleMode;
   reframeMode?: ReframeLayout;
+  autoPublish?: boolean;
+  privacyStatus?: PrivacyStatus;
+  sourceThumbnail?: string | null;
 }): Promise<JobRecord> {
   const res = await apiFetch(`${API_BASE}/api/jobs`, {
     method: 'POST',
@@ -158,6 +179,7 @@ export async function createJobFromPathOrUrl(params: {
     body: JSON.stringify({
       source_type: params.sourceType,
       source_input: params.sourceInput,
+      title: params.title,
       rights_confirmed: params.rightsConfirmed,
       num_clips: params.numClips,
       clip_length: params.clipLength,
@@ -165,6 +187,9 @@ export async function createJobFromPathOrUrl(params: {
       language: params.language,
       subtitle_mode: params.subtitleMode ?? 'replace',
       reframe_mode: params.reframeMode ?? 'single',
+      auto_publish: Boolean(params.autoPublish),
+      privacy_status: params.privacyStatus,
+      source_thumbnail: params.sourceThumbnail,
     }),
   });
   if (!res.ok) await throwApiError(res, 'Failed to create job');
@@ -380,7 +405,8 @@ export async function listScheduledClips(): Promise<ClipRecord[]> {
 export async function scheduleOrPublishClip(
   clipId: string,
   mode: 'now' | 'schedule',
-  scheduledAt?: string
+  scheduledAt?: string,
+  privacyStatus: PrivacyStatus = 'public'
 ): Promise<ClipRecord> {
   const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/schedule`, {
     method: 'POST',
@@ -388,15 +414,66 @@ export async function scheduleOrPublishClip(
     body: JSON.stringify({
       mode,
       scheduled_at: scheduledAt || null,
+      privacy_status: privacyStatus,
     }),
   });
   if (!res.ok) await throwApiError(res, 'Schedule failed');
   return res.json();
 }
 
+export async function rescheduleClip(
+  clipId: string,
+  scheduledAt: string,
+  privacyStatus?: PrivacyStatus
+): Promise<ClipRecord> {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/schedule`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scheduled_at: scheduledAt, privacy_status: privacyStatus }),
+  });
+  if (!res.ok) await throwApiError(res, 'Could not update schedule');
+  return res.json();
+}
+
+export async function retryClipUpload(clipId: string): Promise<ClipRecord> {
+  const res = await apiFetch(`${API_BASE}/api/clips/${clipId}/retry-upload`, { method: 'POST' });
+  if (!res.ok) await throwApiError(res, 'Upload retry failed');
+  return res.json();
+}
+
+export async function autoScheduleClips(payload?: {
+  clip_ids?: string[];
+  start_date?: string;
+  privacy_status?: PrivacyStatus;
+}): Promise<ClipRecord[]> {
+  const res = await apiFetch(`${API_BASE}/api/schedule/auto`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  if (!res.ok) await throwApiError(res, 'Auto-schedule failed');
+  return res.json();
+}
+
+export async function getDashboardSummary(): Promise<DashboardSummary> {
+  const res = await apiFetch(`${API_BASE}/api/dashboard/summary`);
+  if (!res.ok) await throwApiError(res, 'Failed to load dashboard summary');
+  return res.json();
+}
+
+export async function markAllNotificationsRead(): Promise<void> {
+  await apiFetch(`${API_BASE}/api/notifications/read-all`, { method: 'POST' });
+}
+
 export async function getYouTubeStatus(): Promise<YouTubeStatus> {
   const res = await apiFetch(`${API_BASE}/api/youtube/status`);
   if (!res.ok) await throwApiError(res, 'Failed to check YouTube status');
+  return res.json();
+}
+
+export async function verifyYouTubeConnection(): Promise<YouTubeStatus> {
+  const res = await apiFetch(`${API_BASE}/api/youtube/verify`, { method: 'POST' });
+  if (!res.ok) await throwApiError(res, 'Failed to verify YouTube connection');
   return res.json();
 }
 

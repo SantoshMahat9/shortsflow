@@ -82,38 +82,84 @@ def scan_watch_folder(
 
 def handle_autopilot_post_pipeline(db: Session, settings: Settings, job: Job) -> int:
     """
-    When an Autopilot job completes:
-    - If review_first=True: keep clips in READY status waiting for user approval.
-    - If review_first=False: auto-approve READY clips and queue them into daily schedule slots.
+    When an Autopilot or Full-Automation URL job completes:
+    - Records a notification for the user.
+    - If review_first=True (and passive watched-folder autopilot): keeps clips in READY status for approval.
+    - Otherwise (or when job.auto_publish=True): auto-approves READY clips, schedules them into non-colliding
+      multi-slot calendar times (respecting daily_post_limit, preferred_days, daily_time_slots, timezone),
+      and triggers background YouTube upload when auto_upload is enabled & YouTube is connected.
     Returns number of auto-queued clips.
     """
-    if not job.is_autopilot:
+    from app.services.youtube import publish_due_clips, record_notification
+
+    if not job.is_autopilot and not job.auto_publish:
+        record_notification(
+            db,
+            kind="success",
+            title="Shorts Generation Completed",
+            message=f'"{job.title}" finished with ready 9:16 Shorts.',
+            job_id=job.id,
+        )
         return 0
 
     auto_cfg = get_or_create_settings(db, settings)
     run_row = db.scalar(select(AutopilotRun).where(AutopilotRun.job_id == job.id))
 
-    if auto_cfg.review_first:
+    if auto_cfg.review_first and not job.auto_publish:
         if run_row:
             run_row.status = "AWAITING_REVIEW"
             db.commit()
+        record_notification(
+            db,
+            kind="info",
+            title="Autopilot Ready for Review",
+            message=f'"{job.title}" generated clips awaiting your approval before scheduling.',
+            job_id=job.id,
+        )
         return 0
 
-    queued = 0
     clips = list(db.scalars(select(Clip).where(Clip.job_id == job.id, Clip.status == "READY").order_by(Clip.rank)))
-    for clip in clips:
-        slot = find_next_available_slot(
-            db,
-            daily_limit=auto_cfg.daily_post_limit,
-            preferred_hour=auto_cfg.default_publish_hour,
-            tz_name=auto_cfg.timezone,
-        )
-        clip.approved = True
-        clip.status = "APPROVED"
-        clip.scheduled_at = slot
-        clip.publish_status = "SCHEDULED"
-        queued += 1
+    privacy = job.privacy_status or auto_cfg.default_privacy or "public"
+    if auto_cfg.review_first and job.auto_publish:
+        # Respect configured safety rule: never publish publicly without review; hold as private/scheduled.
+        privacy = "private"
+
+    queued = 0
+    if auto_cfg.auto_schedule or job.auto_publish:
+        for clip in clips:
+            slot = find_next_available_slot(
+                db,
+                daily_limit=auto_cfg.daily_post_limit,
+                preferred_hour=auto_cfg.default_publish_hour,
+                tz_name=auto_cfg.timezone,
+                time_slots=list(auto_cfg.daily_time_slots or []),
+                preferred_days=list(auto_cfg.preferred_days or []),
+            )
+            clip.approved = True
+            clip.status = "APPROVED"
+            clip.scheduled_at = slot
+            clip.privacy_status = privacy
+            clip.publish_status = "SCHEDULED"
+            queued += 1
+        db.commit()
+
     if run_row:
         run_row.status = "AUTO_QUEUED"
-    db.commit()
+        db.commit()
+
+    if queued > 0:
+        record_notification(
+            db,
+            kind="success",
+            title="Shorts Auto-Scheduled",
+            message=f'Queued {queued} Short(s) from "{job.title}" across your configured schedule slots.',
+            job_id=job.id,
+        )
+
+    if auto_cfg.auto_upload or job.auto_publish:
+        try:
+            publish_due_clips(db, settings)
+        except Exception as exc:
+            logger.debug("Immediate auto-upload pass skipped (%s)", exc)
+
     return queued

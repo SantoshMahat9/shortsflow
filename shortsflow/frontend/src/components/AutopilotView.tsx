@@ -1,19 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { FolderSearch, Loader2, Play, ShieldCheck, Zap } from 'lucide-react';
+import { FolderSearch, KeyRound, Loader2, Play, ShieldCheck, Zap } from 'lucide-react';
 import {
   getAutomationSettings,
   listAutopilotRuns,
   scanAutopilotFolder,
   updateAutomationSettings,
 } from '../api';
-import type { AutomationSettings, AutopilotRun, CaptionTemplateId, ClipLengthPreset } from '../types';
+import type { AutomationSettings, AutopilotRun, CaptionTemplateId, ClipLengthPreset, HealthInfo, PrivacyStatus } from '../types';
 
 interface AutopilotViewProps {
+  health?: HealthInfo | null;
   onSettingsChanged?: (s: AutomationSettings) => void;
   onOpenJob: (jobId: string) => void;
 }
 
-export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged, onOpenJob }) => {
+export const AutopilotView: React.FC<AutopilotViewProps> = ({ health, onSettingsChanged, onOpenJob }) => {
   const [settings, setSettings] = useState<AutomationSettings | null>(null);
   const [runs, setRuns] = useState<AutopilotRun[]>([]);
   const [scanning, setScanning] = useState(false);
@@ -236,6 +237,84 @@ export const AutopilotView: React.FC<AutopilotViewProps> = ({ onSettingsChanged,
             </select>
           </div>
         </div>
+
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 pt-2 border-t border-outline-variant/20">
+          {[
+            { key: 'auto_titles' as const, label: 'Auto Title Generation', desc: 'Generate 3–5 SEO titles per Short' },
+            { key: 'auto_descriptions' as const, label: 'Auto Description & Tags', desc: 'Write hashtags, tags & summary' },
+            { key: 'auto_captions' as const, label: 'Auto Animated Captions', desc: 'Burn styled subtitles in 9:16 renders' },
+            { key: 'auto_schedule' as const, label: 'Auto Smart Scheduling', desc: 'Assign non-colliding daily time slots' },
+            { key: 'auto_upload' as const, label: 'Auto YouTube Upload', desc: 'Upload scheduled Shorts automatically' },
+          ].map((item) => {
+            const on = settings[item.key] !== false && Boolean(settings[item.key]);
+            return (
+              <div
+                key={item.key}
+                className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant/20 bg-surface-container-lowest p-3"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-on-surface truncate">{item.label}</div>
+                  <div className="text-[11px] text-outline truncate">{item.desc}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => patchSettings({ [item.key]: !on } as Partial<AutomationSettings>, `${item.label} ${!on ? 'enabled' : 'disabled'}.`)}
+                  className={`shrink-0 rounded-full px-3 py-1 font-code text-[11px] font-bold transition cursor-pointer ${
+                    on ? 'bg-tertiary text-black' : 'bg-surface-container-high text-on-surface-variant'
+                  }`}
+                >
+                  {on ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            );
+          })}
+
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-outline-variant/20 bg-surface-container-lowest p-3">
+            <div>
+              <div className="text-xs font-semibold text-on-surface">Default Privacy</div>
+              <div className="text-[11px] text-outline">YouTube upload visibility</div>
+            </div>
+            <select
+              value={settings.default_privacy || 'public'}
+              onChange={(e) => patchSettings({ default_privacy: e.target.value as PrivacyStatus }, 'Default privacy updated.')}
+              aria-label="Default privacy status"
+              className="rounded-lg border border-outline-variant/25 bg-surface-container px-2.5 py-1 text-xs text-on-surface"
+            >
+              <option value="public">Public</option>
+              <option value="unlisted">Unlisted</option>
+              <option value="private">Private</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* API Keys & Worker Setup Guide */}
+      <div className="rounded-2xl border border-outline-variant/25 bg-surface-container-low p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <KeyRound className="h-4 w-4 text-primary" />
+          <h2 className="font-headline text-sm font-semibold text-on-surface">API &amp; Worker Configuration</h2>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          {[
+            { name: 'Groq Whisper & SEO', env: 'GROQ_API_KEY', ok: Boolean(health?.groq_configured) },
+            { name: 'Anthropic Claude AI', env: 'ANTHROPIC_API_KEY', ok: Boolean(health?.anthropic_configured) },
+            { name: 'YouTube OAuth 2.0', env: 'GOOGLE_CLIENT_ID / SECRET', ok: Boolean(health?.youtube_oauth_configured) },
+            { name: 'Queue Mode', env: health?.redis_mode ? 'REDIS_URL (Celery)' : 'Local Worker Threads', ok: Boolean(health) },
+          ].map((k) => (
+            <div key={k.name} className="rounded-xl border border-outline-variant/20 bg-surface-container-lowest p-3 space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-on-surface">{k.name}</span>
+                <span className={`font-code text-[10px] font-bold ${k.ok ? 'text-tertiary' : 'text-amber-300'}`}>
+                  {k.ok ? 'READY' : 'SET .ENV'}
+                </span>
+              </div>
+              <div className="font-code text-[10px] text-outline">{k.env}</div>
+            </div>
+          ))}
+        </div>
+        <p className="text-[11px] text-outline">
+          Required setup in <code className="font-code">shortsflow/.env</code>: set <code className="font-code">GROQ_API_KEY</code> (fast transcription &amp; titles), optional <code className="font-code">ANTHROPIC_API_KEY</code> (Claude highlight selection), and <code className="font-code">GOOGLE_CLIENT_ID</code> / <code className="font-code">GOOGLE_CLIENT_SECRET</code> (YouTube Data API v3 uploads).
+        </p>
       </div>
 
       {notice && (

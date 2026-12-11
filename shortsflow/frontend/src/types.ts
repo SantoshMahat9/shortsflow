@@ -1,10 +1,11 @@
 import type { BrandKitConfig } from './types/studio';
 
 export type CaptionTemplateId = 'hormozi' | 'karaoke' | 'beast' | 'box' | 'clean';
-export type ClipLengthPreset = '<30s' | '30-60s' | '60-90s' | 'auto';
+export type ClipLengthPreset = '15s' | '30s' | '45s' | '60s' | '<30s' | '30-60s' | '60-90s' | 'auto';
+export type PrivacyStatus = 'public' | 'unlisted' | 'private';
 /** replace (and the older generate): hide captions already in the video, add new | original: keep them, add none */
 export type SubtitleMode = 'generate' | 'replace' | 'original';
-export type NavTab = 'create' | 'library' | 'results' | 'inspector' | 'brandkit' | 'calendar' | 'autopilot';
+export type NavTab = 'dashboard' | 'create' | 'library' | 'results' | 'inspector' | 'brandkit' | 'calendar' | 'autopilot';
 
 export interface ClipRecord {
   id: string;
@@ -35,6 +36,8 @@ export interface ClipRecord {
   scheduled_at: string | null;
   youtube_video_id: string | null;
   publish_status: string | null;
+  privacy_status?: PrivacyStatus;
+  uploaded_at?: string | null;
   publish_error?: string | null;
   created_at: string;
 }
@@ -73,6 +76,9 @@ export interface JobRecord {
   error_message: string | null;
   transcript_cached: boolean;
   is_autopilot?: boolean;
+  auto_publish?: boolean;
+  privacy_status?: PrivacyStatus | null;
+  source_thumbnail?: string | null;
   created_at: string;
   updated_at: string;
   clips: ClipRecord[];
@@ -84,18 +90,28 @@ export interface HealthInfo {
   transcribe_backend: string;
   groq_configured: boolean;
   anthropic_configured: boolean;
+  youtube_oauth_configured?: boolean;
+  redis_mode?: boolean;
 }
 
 export interface AutomationSettings {
   daily_post_limit: number;
   autopilot_enabled: boolean;
   review_first: boolean;
+  auto_titles?: boolean;
+  auto_descriptions?: boolean;
+  auto_captions?: boolean;
+  auto_upload?: boolean;
+  auto_schedule?: boolean;
+  default_privacy?: PrivacyStatus;
   watch_dir: string;
   default_num_clips: number;
   default_clip_length: ClipLengthPreset;
   default_caption_template: CaptionTemplateId;
   default_language: string;
   default_publish_hour: number;
+  daily_time_slots?: string[];
+  preferred_days?: number[];
   /** null until the user saves a Brand Kit; then applied to every render. */
   brand_kit?: BrandKitConfig | null;
   /** IANA time zone used for the daily posting limit and Autopilot slots. */
@@ -106,7 +122,51 @@ export interface YouTubeStatus {
   oauth_configured: boolean;
   connected: boolean;
   channel_title: string | null;
+  channel_id?: string | null;
+  channel_avatar?: string | null;
+  channel_handle?: string | null;
+  subscriber_count?: number | null;
+  video_count?: number | null;
+  scopes?: string[];
+  token_valid?: boolean;
   updated_at: string | null;
+}
+
+export interface ProbeUrlResult {
+  url: string;
+  title: string;
+  thumbnail_url?: string | null;
+  duration_sec?: number | null;
+  uploader?: string | null;
+  extractor?: string | null;
+}
+
+export interface NotificationRecord {
+  id: string;
+  kind: 'info' | 'success' | 'warning' | 'error';
+  title: string;
+  message: string;
+  job_id?: string | null;
+  clip_id?: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export interface DashboardSummary {
+  youtube: YouTubeStatus;
+  stats: {
+    total_jobs: number;
+    processing_jobs: number;
+    total_clips: number;
+    ready_clips: number;
+    scheduled_clips: number;
+    published_clips: number;
+    failed_uploads: number;
+    unread_notifications: number;
+  };
+  upcoming: ClipRecord[];
+  history: ClipRecord[];
+  notifications: NotificationRecord[];
 }
 
 export interface AutopilotRun {

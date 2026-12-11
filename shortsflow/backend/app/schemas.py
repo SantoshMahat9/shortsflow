@@ -5,7 +5,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator
 
 CaptionTemplateId = Literal["hormozi", "karaoke", "beast", "box", "clean"]
-ClipLengthPreset = Literal["<30s", "30-60s", "60-90s", "auto"]
+ClipLengthPreset = Literal["15s", "30s", "45s", "60s", "<30s", "30-60s", "60-90s", "auto"]
+PrivacyStatus = Literal["public", "unlisted", "private"]
 # 'generate' and 'replace' both hide captions already in the video; 'original' keeps them and adds none.
 SubtitleMode = Literal["generate", "replace", "original"]
 JobLayout = Literal["single", "gaming", "split", "fit"]
@@ -22,6 +23,9 @@ class CreateJobFromPathOrUrl(BaseModel):
     language: str = "en"
     subtitle_mode: SubtitleMode = "generate"
     reframe_mode: JobLayout = "single"
+    auto_publish: bool = False
+    privacy_status: PrivacyStatus | None = None
+    source_thumbnail: str | None = None
 
     @field_validator("source_input")
     @classmethod
@@ -63,6 +67,31 @@ class ClipRerenderRequest(BaseModel):
 class ScheduleClipRequest(BaseModel):
     mode: Literal["now", "schedule"] = "schedule"
     scheduled_at: datetime | None = None
+    privacy_status: PrivacyStatus = "public"
+
+
+class RescheduleClipRequest(BaseModel):
+    scheduled_at: datetime
+    privacy_status: PrivacyStatus | None = None
+
+
+class AutoScheduleRequest(BaseModel):
+    clip_ids: list[str] | None = None
+    start_date: str | None = None  # YYYY-MM-DD in creator's timezone
+    privacy_status: PrivacyStatus | None = None
+
+
+class ProbeUrlRequest(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+
+
+class ProbeUrlResponse(BaseModel):
+    url: str
+    title: str
+    thumbnail_url: str | None = None
+    duration_sec: float | None = None
+    uploader: str | None = None
+    extractor: str | None = None
 
 
 HighlightColorId = Literal["yellow", "emerald", "violet", "cyan", "pink"]
@@ -84,12 +113,20 @@ class AutomationSettingsUpdate(BaseModel):
     daily_post_limit: int | None = Field(default=None, ge=1, le=20)
     autopilot_enabled: bool | None = None
     review_first: bool | None = None
+    auto_titles: bool | None = None
+    auto_descriptions: bool | None = None
+    auto_captions: bool | None = None
+    auto_upload: bool | None = None
+    auto_schedule: bool | None = None
+    default_privacy: PrivacyStatus | None = None
     watch_dir: str | None = None
     default_num_clips: int | None = Field(default=None, ge=1, le=10)
     default_clip_length: ClipLengthPreset | None = None
     default_caption_template: CaptionTemplateId | None = None
     default_language: str | None = None
     default_publish_hour: int | None = Field(default=None, ge=0, le=23)
+    daily_time_slots: list[str] | None = None
+    preferred_days: list[int] | None = None
     brand_kit: BrandKit | None = None
     timezone: str | None = Field(default=None, max_length=64)
 
@@ -109,12 +146,20 @@ class AutomationSettingsOut(BaseModel):
     daily_post_limit: int
     autopilot_enabled: bool
     review_first: bool
+    auto_titles: bool = True
+    auto_descriptions: bool = True
+    auto_captions: bool = True
+    auto_upload: bool = False
+    auto_schedule: bool = True
+    default_privacy: str = "public"
     watch_dir: str
     default_num_clips: int
     default_clip_length: str
     default_caption_template: str
     default_language: str
     default_publish_hour: int
+    daily_time_slots: list[str] = Field(default_factory=lambda: ["10:00", "16:00", "20:00"])
+    preferred_days: list[int] = Field(default_factory=lambda: [0, 1, 2, 3, 4, 5, 6])
     brand_kit: BrandKit | None = None
     timezone: str = "UTC"
 
@@ -158,6 +203,8 @@ class ClipOut(BaseModel):
     scheduled_at: datetime | None
     youtube_video_id: str | None
     publish_status: str | None
+    privacy_status: str = "public"
+    uploaded_at: datetime | None = None
     publish_error: str | None = None
     created_at: datetime
 
@@ -262,6 +309,9 @@ class JobOut(BaseModel):
     error_message: str | None
     transcript_cached: bool
     is_autopilot: bool = False
+    auto_publish: bool = False
+    privacy_status: str | None = None
+    source_thumbnail: str | None = None
     created_at: datetime
     updated_at: datetime
     clips: list[ClipOut] = Field(default_factory=list)
@@ -324,3 +374,24 @@ class CustomClipRequest(BaseModel):
     title: str | None = None
     hook_title: str | None = None
     caption_template: CaptionTemplateId = "hormozi"
+
+
+class NotificationOut(BaseModel):
+    id: str
+    kind: str
+    title: str
+    message: str
+    job_id: str | None = None
+    clip_id: str | None = None
+    read: bool
+    created_at: datetime
+
+    model_config = {"from_attributes": True}
+
+
+class DashboardSummaryOut(BaseModel):
+    youtube: dict
+    stats: dict
+    upcoming: list[ClipOut]
+    history: list[ClipOut]
+    notifications: list[NotificationOut]

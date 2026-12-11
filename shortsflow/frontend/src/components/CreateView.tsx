@@ -1,19 +1,30 @@
 import type { ReframeLayout } from '../api';
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Clock,
+  Eye,
   Film,
   FolderOpen,
   Link2,
   Loader2,
+  Rocket,
   ShieldAlert,
   Sparkles,
   UploadCloud,
 } from 'lucide-react';
-import type { CaptionTemplateId, ClipLengthPreset, JobRecord, SubtitleMode } from '../types';
+import { probeJobUrl } from '../api';
+import type {
+  CaptionTemplateId,
+  ClipLengthPreset,
+  JobRecord,
+  PrivacyStatus,
+  ProbeUrlResult,
+  SubtitleMode,
+} from '../types';
 
 interface CreateViewProps {
   recentJobs: JobRecord[];
+  initialUrl?: string;
   onSubmitUpload: (params: {
     file: File;
     numClips: number;
@@ -22,11 +33,14 @@ interface CreateViewProps {
     language: string;
     subtitleMode: SubtitleMode;
     reframeMode: ReframeLayout;
+    autoPublish?: boolean;
+    privacyStatus?: PrivacyStatus;
     rightsConfirmed: boolean;
   }) => Promise<void>;
   onSubmitPathOrUrl: (params: {
     sourceType: 'local_path' | 'url';
     sourceInput: string;
+    title?: string;
     rightsConfirmed: boolean;
     numClips: number;
     clipLength: ClipLengthPreset;
@@ -34,6 +48,9 @@ interface CreateViewProps {
     language: string;
     subtitleMode: SubtitleMode;
     reframeMode: ReframeLayout;
+    autoPublish?: boolean;
+    privacyStatus?: PrivacyStatus;
+    sourceThumbnail?: string | null;
   }) => Promise<void>;
   onOpenJob: (jobId: string) => void;
 }
@@ -47,6 +64,10 @@ const TEMPLATES: { id: CaptionTemplateId; label: string; preview: string }[] = [
 ];
 
 const LENGTHS: { id: ClipLengthPreset; label: string }[] = [
+  { id: '15s', label: '15s' },
+  { id: '30s', label: '30s' },
+  { id: '45s', label: '45s' },
+  { id: '60s', label: '60s' },
   { id: '<30s', label: '< 30s' },
   { id: '30-60s', label: '30–60s' },
   { id: '60-90s', label: '60–90s' },
@@ -55,6 +76,7 @@ const LENGTHS: { id: ClipLengthPreset; label: string }[] = [
 
 export const CreateView: React.FC<CreateViewProps> = ({
   recentJobs,
+  initialUrl,
   onSubmitUpload,
   onSubmitPathOrUrl,
   onOpenJob,
@@ -64,19 +86,48 @@ export const CreateView: React.FC<CreateViewProps> = ({
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [localPath, setLocalPath] = useState('');
   const [ownedUrl, setOwnedUrl] = useState('');
+  const [urlPreview, setUrlPreview] = useState<ProbeUrlResult | null>(null);
+  const [probing, setProbing] = useState(false);
   const [rightsConfirmed, setRightsConfirmed] = useState(true);
   const [isDrag, setIsDrag] = useState(false);
 
-  // Simple 4-field form
+  // Configuration
   const [numClips, setNumClips] = useState(5);
   const [clipLength, setClipLength] = useState<ClipLengthPreset>('30-60s');
   const [captionTemplate, setCaptionTemplate] = useState<CaptionTemplateId>('hormozi');
   const [language, setLanguage] = useState('en');
   const [subtitleMode, setSubtitleMode] = useState<SubtitleMode>('replace');
   const [reframeMode, setReframeMode] = useState<ReframeLayout>('single');
+  const [autoPublish, setAutoPublish] = useState(false);
+  const [privacyStatus, setPrivacyStatus] = useState<PrivacyStatus>('public');
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleProbeUrl = async (targetUrl?: string) => {
+    const clean = (targetUrl ?? ownedUrl).trim();
+    if (!clean) return;
+    setProbing(true);
+    setError(null);
+    try {
+      const info = await probeJobUrl(clean);
+      setUrlPreview(info);
+    } catch (err) {
+      setUrlPreview(null);
+      setError(err instanceof Error ? err.message : 'Could not preview video URL');
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  useEffect(() => {
+    if (initialUrl && initialUrl.trim()) {
+      setSourceMode('url');
+      setOwnedUrl(initialUrl.trim());
+      setAutoPublish(true);
+      void handleProbeUrl(initialUrl.trim());
+    }
+  }, [initialUrl]);
 
   const handleFile = (file: File | null) => {
     if (!file) return;
@@ -110,6 +161,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
           language,
           subtitleMode,
           reframeMode,
+          autoPublish,
+          privacyStatus,
           rightsConfirmed,
         });
       } else if (sourceMode === 'local_path') {
@@ -124,6 +177,8 @@ export const CreateView: React.FC<CreateViewProps> = ({
           language,
           subtitleMode,
           reframeMode,
+          autoPublish,
+          privacyStatus,
         });
       } else {
         const cleanUrl = ownedUrl.trim();
@@ -134,6 +189,7 @@ export const CreateView: React.FC<CreateViewProps> = ({
         await onSubmitPathOrUrl({
           sourceType: 'url',
           sourceInput: cleanUrl,
+          title: urlPreview?.title,
           rightsConfirmed,
           numClips,
           clipLength,
@@ -141,6 +197,9 @@ export const CreateView: React.FC<CreateViewProps> = ({
           language,
           subtitleMode,
           reframeMode,
+          autoPublish,
+          privacyStatus,
+          sourceThumbnail: urlPreview?.thumbnail_url,
         });
       }
     } catch (err) {
@@ -254,17 +313,62 @@ export const CreateView: React.FC<CreateViewProps> = ({
           )}
 
           {sourceMode === 'url' && (
-            <div className="space-y-2">
+            <div className="space-y-3">
               <label className="text-xs text-on-surface-variant font-medium block">
-                Owned Video URL (Optional)
+                Owned / Authorized Video URL
               </label>
-              <input
-                type="url"
-                value={ownedUrl}
-                onChange={(e) => setOwnedUrl(e.target.value)}
-                placeholder="https://youtube.com/watch?v=... (only videos you own or have rights to)"
-                className="w-full rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-4 py-3 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
-              />
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="url"
+                  value={ownedUrl}
+                  onChange={(e) => {
+                    setOwnedUrl(e.target.value);
+                    setUrlPreview(null);
+                  }}
+                  placeholder="https://youtube.com/watch?v=... or direct MP4 link (owned / licensed content)"
+                  className="flex-1 rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-4 py-3 text-sm text-on-surface placeholder:text-outline focus:border-primary focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={probing || !ownedUrl.trim()}
+                  onClick={() => void handleProbeUrl()}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-outline-variant/35 bg-surface-container px-4 py-3 text-xs font-semibold text-on-surface hover:bg-surface-container-high disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  {probing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Eye className="h-3.5 w-3.5 text-primary" />}
+                  Preview URL
+                </button>
+              </div>
+              {urlPreview && (
+                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 rounded-xl border border-primary/35 bg-surface-container p-3">
+                  {urlPreview.thumbnail_url ? (
+                    <img
+                      src={urlPreview.thumbnail_url}
+                      alt={urlPreview.title}
+                      className="h-20 w-36 rounded-lg object-cover shrink-0 bg-black"
+                    />
+                  ) : (
+                    <div className="h-20 w-36 rounded-lg bg-surface-container-lowest flex items-center justify-center shrink-0">
+                      <Film className="h-6 w-6 text-outline" />
+                    </div>
+                  )}
+                  <div className="min-w-0 space-y-1">
+                    <div className="font-semibold text-sm text-on-surface line-clamp-2">{urlPreview.title}</div>
+                    <div className="flex flex-wrap items-center gap-2 font-code text-[11px] text-outline">
+                      {urlPreview.uploader && <span>{urlPreview.uploader}</span>}
+                      {urlPreview.duration_sec && (
+                        <span>
+                          {Math.floor(urlPreview.duration_sec / 60)}m {Math.round(urlPreview.duration_sec % 60)}s
+                        </span>
+                      )}
+                      {urlPreview.extractor && (
+                        <span className="rounded bg-primary-container/20 px-1.5 py-0.5 text-primary uppercase text-[10px]">
+                          {urlPreview.extractor}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -309,13 +413,13 @@ export const CreateView: React.FC<CreateViewProps> = ({
 
           <div className="rounded-2xl bg-surface-container-low border border-outline-variant/25 p-4 space-y-2">
             <span className="text-xs font-semibold text-on-surface-variant block">Clip Length</span>
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-4 gap-1.5">
               {LENGTHS.map((l) => (
                 <button
                   key={l.id}
                   type="button"
                   onClick={() => setClipLength(l.id)}
-                  className={`rounded-lg py-1.5 text-xs font-medium transition cursor-pointer ${
+                  className={`rounded-lg py-1.5 text-[11px] font-medium transition cursor-pointer ${
                     clipLength === l.id
                       ? 'bg-primary-container text-white'
                       : 'bg-surface-container text-on-surface-variant hover:text-on-surface'
@@ -395,6 +499,41 @@ export const CreateView: React.FC<CreateViewProps> = ({
           </div>
         </div>
 
+        <div className="rounded-2xl border border-outline-variant/25 bg-surface-container-low p-4 flex flex-wrap items-center justify-between gap-4">
+          <label className="flex items-start gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoPublish}
+              onChange={(e) => setAutoPublish(e.target.checked)}
+              className="mt-0.5 accent-primary-container"
+            />
+            <div>
+              <div className="text-xs font-semibold text-on-surface flex items-center gap-1.5">
+                <Rocket className="h-3.5 w-3.5 text-primary" />
+                Full Automation: Auto-Schedule &amp; Upload to YouTube
+              </div>
+              <p className="text-[11px] text-outline">
+                Automatically queue generated Shorts into your daily time slots and upload via YouTube Data API v3.
+              </p>
+            </div>
+          </label>
+          {autoPublish && (
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-outline">Privacy</span>
+              <select
+                value={privacyStatus}
+                onChange={(e) => setPrivacyStatus(e.target.value as PrivacyStatus)}
+                aria-label="YouTube upload privacy"
+                className="rounded-xl border border-outline-variant/30 bg-surface-container-lowest px-3 py-1.5 text-xs text-on-surface"
+              >
+                <option value="public">Public (on publishAt)</option>
+                <option value="unlisted">Unlisted</option>
+                <option value="private">Private</option>
+              </select>
+            </div>
+          )}
+        </div>
+
         {error && (
           <div className="rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-xs text-red-300">
             {error}
@@ -409,7 +548,12 @@ export const CreateView: React.FC<CreateViewProps> = ({
           {submitting ? (
             <>
               <Loader2 className="h-4 w-4 animate-spin" />
-              Starting Fast Pipeline...
+              Starting Automation Pipeline...
+            </>
+          ) : autoPublish ? (
+            <>
+              <Rocket className="h-4 w-4" />
+              Start Full Automation ({numClips} Shorts)
             </>
           ) : (
             <>

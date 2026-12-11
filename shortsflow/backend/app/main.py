@@ -22,7 +22,8 @@ from sse_starlette.sse import EventSourceResponse
 
 from app.config import Settings, get_settings
 from app.database import SessionLocal, get_db, init_db
-from app.models import AutopilotRun, Clip, Job, TranscriptCache, YouTubeToken
+from app.models import AutopilotRun, Clip, Job, Notification, TranscriptCache, YouTubeToken
+from app.pipeline.audio import probe_url_metadata
 from app.pipeline.captions import CAPTION_PRESETS, build_ass_subtitles
 from app.pipeline.orchestrator import (
     build_reframe_filter,
@@ -40,12 +41,14 @@ from app.schemas import (
     AutomationSettingsUpdate,
     AuthStatus,
     AutopilotRunOut,
+    AutoScheduleRequest,
     ChangePasswordRequest,
     ClipOut,
     ClipRerenderRequest,
     ClipUpdate,
     CreateJobFromPathOrUrl,
     CustomClipRequest,
+    DashboardSummaryOut,
     EditorPreviewRequest,
     EditorPreviewResponse,
     JobOut,
@@ -53,7 +56,11 @@ from app.schemas import (
     MomentSearchHit,
     MomentSearchRequest,
     MomentSearchResponse,
+    NotificationOut,
     PasswordRequest,
+    ProbeUrlRequest,
+    ProbeUrlResponse,
+    RescheduleClipRequest,
     SaveEditorStateRequest,
     SeoSuggestions,
     ScheduleClipRequest,
@@ -72,11 +79,14 @@ from app.services.silence import detect_silence_intervals
 from app.services.youtube import (
     build_oauth_flow,
     count_posts_on_date,
+    find_next_available_slot,
     get_or_create_settings,
     get_youtube_connection_status,
     publish_due_clips,
     resolve_zone,
+    save_youtube_credentials,
     upload_short_to_youtube,
+    verify_youtube_connection,
 )
 from app.workers.tasks import run_job_task
 
@@ -196,6 +206,8 @@ def health() -> dict:
         "transcribe_backend": cfg.TRANSCRIBE_BACKEND,
         "groq_configured": bool(cfg.GROQ_API_KEY),
         "anthropic_configured": bool(cfg.ANTHROPIC_API_KEY),
+        "youtube_oauth_configured": bool(cfg.GOOGLE_CLIENT_ID and cfg.GOOGLE_CLIENT_SECRET),
+        "redis_mode": not cfg.LOCAL_BACKGROUND_DISPATCH,
     }
 
 
@@ -309,6 +321,8 @@ def create_job_from_upload(
     language: str = Form("en"),
     subtitle_mode: SubtitleMode = Form("generate"),
     reframe_mode: JobLayout = Form("single"),
+    auto_publish: bool = Form(False),
+    privacy_status: str = Form("public"),
     rights_confirmed: bool = Form(True),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
@@ -330,6 +344,8 @@ def create_job_from_upload(
         language=language,
         subtitle_mode=subtitle_mode,
         reframe_mode=reframe_mode,
+        auto_publish=auto_publish,
+        privacy_status=privacy_status if privacy_status in ("public", "unlisted", "private") else "public",
         status="PENDING",
         stage="queued",
         progress_pct=0,
@@ -351,6 +367,16 @@ def create_job_from_upload(
 
     _dispatch_job(job.id)
     return JobOut.model_validate(job)
+
+
+@app.post("/api/jobs/probe-url", response_model=ProbeUrlResponse)
+def probe_job_url(payload: ProbeUrlRequest) -> ProbeUrlResponse:
+    """Inspect a public or user-authorized video URL for title, thumbnail, and duration preview."""
+    try:
+        info = probe_url_metadata(payload.url)
+        return ProbeUrlResponse(**info)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/api/jobs", response_model=JobOut)
@@ -387,6 +413,9 @@ def create_job_from_path_or_url(
         language=payload.language,
         subtitle_mode=payload.subtitle_mode,
         reframe_mode=payload.reframe_mode,
+        auto_publish=payload.auto_publish,
+        privacy_status=payload.privacy_status,
+        source_thumbnail=payload.source_thumbnail,
         status="PENDING",
         stage="queued",
         progress_pct=0,
@@ -1047,9 +1076,10 @@ def schedule_or_publish_clip(
         )
 
     yt_status = get_youtube_connection_status(db, settings)
+    clip.privacy_status = payload.privacy_status
     if payload.mode == "now":
         try:
-            upload_short_to_youtube(db, settings, clip, publish_at=None)
+            upload_short_to_youtube(db, settings, clip, publish_at=None, privacy_status=payload.privacy_status)
         except Exception as exc:
             clip.publish_status = "FAILED"
             clip.publish_error = str(exc)
@@ -1063,7 +1093,7 @@ def schedule_or_publish_clip(
         clip.publish_error = None
         if yt_status["connected"]:
             try:
-                upload_short_to_youtube(db, settings, clip, publish_at=target_dt)
+                upload_short_to_youtube(db, settings, clip, publish_at=target_dt, privacy_status=payload.privacy_status)
             except Exception as exc:
                 clip.publish_error = str(exc)
         else:
@@ -1075,9 +1105,176 @@ def schedule_or_publish_clip(
     return ClipOut.model_validate(clip)
 
 
+@app.patch("/api/clips/{clip_id}/schedule", response_model=ClipOut)
+def reschedule_clip(
+    clip_id: str,
+    payload: RescheduleClipRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ClipOut:
+    """Edit the scheduled publish time or privacy setting of a clip."""
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    if clip.publish_status == "PUBLISHED":
+        raise HTTPException(status_code=400, detail="Published Shorts cannot be rescheduled.")
+    cfg = get_or_create_settings(db, settings)
+    target_dt = payload.scheduled_at if payload.scheduled_at.tzinfo else payload.scheduled_at.replace(tzinfo=timezone.utc)
+    local_day = target_dt.astimezone(resolve_zone(cfg.timezone)).date()
+    if count_posts_on_date(db, local_day, exclude_clip_id=clip.id, tz_name=cfg.timezone) >= cfg.daily_post_limit:
+        raise HTTPException(status_code=400, detail=f"Daily limit ({cfg.daily_post_limit}/day) reached for {local_day}.")
+    clip.scheduled_at = target_dt
+    clip.publish_status = "SCHEDULED"
+    clip.approved = True
+    clip.status = "APPROVED"
+    clip.publish_error = None
+    if payload.privacy_status:
+        clip.privacy_status = payload.privacy_status
+    db.commit()
+    db.refresh(clip)
+    return ClipOut.model_validate(clip)
+
+
+@app.post("/api/clips/{clip_id}/retry-upload", response_model=ClipOut)
+def retry_clip_upload(
+    clip_id: str,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> ClipOut:
+    """Retry uploading a failed clip to YouTube (immediately if due, or preserving scheduled time)."""
+    clip = db.get(Clip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="Clip not found")
+    try:
+        upload_short_to_youtube(db, settings, clip, publish_at=clip.scheduled_at, privacy_status=clip.privacy_status)
+    except Exception as exc:
+        clip.publish_status = "FAILED"
+        clip.publish_error = str(exc)[:1000]
+        db.commit()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.refresh(clip)
+    return ClipOut.model_validate(clip)
+
+
+@app.post("/api/schedule/auto", response_model=list[ClipOut])
+def auto_schedule_ready_clips(
+    payload: AutoScheduleRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> list[ClipOut]:
+    """Batch-schedule approved/ready unscheduled Shorts across configured daily slots without overlaps."""
+    cfg = get_or_create_settings(db, settings)
+    zone = resolve_zone(cfg.timezone)
+    start_from: datetime | None = None
+    if payload.start_date:
+        try:
+            d = datetime.strptime(payload.start_date, "%Y-%m-%d").date()
+            parsed_start = datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=zone).astimezone(timezone.utc)
+            start_from = max(parsed_start, datetime.now(timezone.utc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="start_date must be YYYY-MM-DD") from exc
+
+    query = select(Clip).where(
+        Clip.status.in_(["READY", "APPROVED"]),
+        Clip.video_path.is_not(None),
+        Clip.scheduled_at.is_(None),
+    )
+    if payload.clip_ids:
+        query = query.where(Clip.id.in_(payload.clip_ids))
+    candidates = list(db.scalars(query.order_by(Clip.created_at.asc(), Clip.rank.asc())))
+    privacy = payload.privacy_status or cfg.default_privacy or "public"
+    scheduled_clips: list[Clip] = []
+    for clip in candidates:
+        slot = find_next_available_slot(
+            db,
+            daily_limit=cfg.daily_post_limit,
+            preferred_hour=cfg.default_publish_hour,
+            start_from=start_from,
+            tz_name=cfg.timezone,
+            time_slots=list(cfg.daily_time_slots or []),
+            preferred_days=list(cfg.preferred_days or []),
+        )
+        clip.approved = True
+        clip.status = "APPROVED"
+        clip.scheduled_at = slot
+        clip.publish_status = "SCHEDULED"
+        clip.privacy_status = privacy
+        clip.publish_error = None
+        db.commit()
+        scheduled_clips.append(clip)
+
+    if scheduled_clips and cfg.auto_upload and get_youtube_connection_status(db, settings)["connected"]:
+        try:
+            publish_due_clips(db, settings)
+        except Exception as exc:
+            logger.debug("Auto-schedule immediate upload pass warning (%s)", exc)
+
+    return [ClipOut.model_validate(c) for c in scheduled_clips]
+
+
+@app.get("/api/dashboard/summary", response_model=DashboardSummaryOut)
+def dashboard_summary(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+) -> DashboardSummaryOut:
+    jobs = list(db.scalars(select(Job)))
+    clips = list(db.scalars(select(Clip).order_by(Clip.created_at.desc())))
+    upcoming = [
+        ClipOut.model_validate(c)
+        for c in sorted(
+            [c for c in clips if c.publish_status == "SCHEDULED" and c.scheduled_at is not None],
+            key=lambda x: x.scheduled_at or datetime.max.replace(tzinfo=timezone.utc),
+        )[:8]
+    ]
+    history = [
+        ClipOut.model_validate(c)
+        for c in clips
+        if c.publish_status in ("PUBLISHED", "SCHEDULED", "FAILED")
+    ][:15]
+    notes = list(db.scalars(select(Notification).order_by(Notification.created_at.desc()).limit(20)))
+    return DashboardSummaryOut(
+        youtube=get_youtube_connection_status(db, settings),
+        stats={
+            "total_jobs": len(jobs),
+            "processing_jobs": sum(1 for j in jobs if j.status not in ("COMPLETED", "FAILED")),
+            "total_clips": len(clips),
+            "ready_clips": sum(1 for c in clips if c.status in ("READY", "APPROVED")),
+            "scheduled_clips": sum(1 for c in clips if c.publish_status == "SCHEDULED"),
+            "published_clips": sum(1 for c in clips if c.publish_status == "PUBLISHED"),
+            "failed_uploads": sum(1 for c in clips if c.publish_status == "FAILED"),
+            "unread_notifications": sum(1 for n in notes if not n.read),
+        },
+        upcoming=upcoming,
+        history=history,
+        notifications=[NotificationOut.model_validate(n) for n in notes],
+    )
+
+
+@app.post("/api/notifications/read-all")
+def mark_all_notifications_read(db: Session = Depends(get_db)) -> dict:
+    for n in db.scalars(select(Notification).where(Notification.read.is_(False))):
+        n.read = True
+    db.commit()
+    return {"ok": True}
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def mark_notification_read(notification_id: str, db: Session = Depends(get_db)) -> dict:
+    note = db.get(Notification, notification_id)
+    if note:
+        note.read = True
+        db.commit()
+    return {"ok": True}
+
+
 @app.get("/api/youtube/status")
 def youtube_status(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)) -> dict:
     return get_youtube_connection_status(db, settings)
+
+
+@app.post("/api/youtube/verify")
+def youtube_verify(db: Session = Depends(get_db), settings: Settings = Depends(get_settings)) -> dict:
+    return verify_youtube_connection(db, settings)
 
 
 @app.get("/api/youtube/auth-url")
@@ -1113,24 +1310,10 @@ def youtube_oauth_callback(
         flow = build_oauth_flow(settings, code_verifier=code_verifier, state=state)
         flow.fetch_token(code=code)
         creds = flow.credentials
-
-        from googleapiclient.discovery import build
-
-        yt = build("youtube", "v3", credentials=creds)
-        ch_resp = yt.channels().list(part="snippet", mine=True).execute()
-        items = ch_resp.get("items") or []
-        channel_title = items[0]["snippet"]["title"] if items else "Connected YouTube Channel"
-
-        existing = db.get(YouTubeToken, 1)
-        if existing:
-            existing.channel_title = channel_title
-            existing.credentials_json = creds.to_json()
-        else:
-            db.add(YouTubeToken(id=1, channel_title=channel_title, credentials_json=creds.to_json()))
-        db.commit()
+        token_row = save_youtube_credentials(db, settings, creds)
         return HTMLResponse(
             "<html><body style='background:#0e0e10;color:#fff;font-family:sans-serif;padding:40px'>"
-            f"<h2>YouTube Connected: {html.escape(channel_title)}</h2>"
+            f"<h2>YouTube Connected: {html.escape(token_row.channel_title)}</h2>"
             "<p>You can close this tab and return to ShortsFlow.</p>"
             "<script>window.opener && window.opener.postMessage('yt-connected','*');</script>"
             "</body></html>"

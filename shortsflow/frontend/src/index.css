@@ -52,6 +52,24 @@
   border-radius: 9999px;
 }
 
+html.light {
+  --color-surface-container-lowest: #f5f5fa;
+  --color-surface-container-low: #ffffff;
+  --color-surface-container: #eeeef5;
+  --color-surface-container-high: #e4e4ee;
+  --color-surface-container-highest: #d5d5e3;
+  --color-surface: #f9f9fc;
+  --color-primary: #6d28d9;
+  --color-primary-container: #7c3aed;
+  --color-secondary-container: #ede9fe;
+  --color-on-secondary-container: #5b21b6;
+  --color-tertiary: #059669;
+  --color-on-surface: #18181b;
+  --color-on-surface-variant: #4b5563;
+  --color-outline: #6b7280;
+  --color-outline-variant: #d4d4d8;
+}
+
 /* Keep scrolled-to and focused controls clear of the fixed header and the phone menu. */
 html {
   scroll-padding: 5rem 0 6rem;

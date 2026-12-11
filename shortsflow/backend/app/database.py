@@ -43,6 +43,12 @@ def init_db(target_engine=None) -> None:
             job_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(jobs)")).fetchall()}
             if "is_autopilot" not in job_cols:
                 conn.execute(text("ALTER TABLE jobs ADD COLUMN is_autopilot BOOLEAN DEFAULT 0"))
+            if "auto_publish" not in job_cols:
+                conn.execute(text("ALTER TABLE jobs ADD COLUMN auto_publish BOOLEAN DEFAULT 0"))
+            if "privacy_status" not in job_cols:
+                conn.execute(text("ALTER TABLE jobs ADD COLUMN privacy_status VARCHAR(16)"))
+            if "source_thumbnail" not in job_cols:
+                conn.execute(text("ALTER TABLE jobs ADD COLUMN source_thumbnail VARCHAR(1024)"))
             if "subtitle_mode" not in job_cols:
                 conn.execute(text("ALTER TABLE jobs ADD COLUMN subtitle_mode VARCHAR(16) DEFAULT 'generate'"))
             if "reframe_mode" not in job_cols:
@@ -50,6 +56,10 @@ def init_db(target_engine=None) -> None:
             clip_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(clips)")).fetchall()}
             if "publish_error" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN publish_error TEXT"))
+            if "privacy_status" not in clip_cols:
+                conn.execute(text("ALTER TABLE clips ADD COLUMN privacy_status VARCHAR(16) DEFAULT 'public'"))
+            if "uploaded_at" not in clip_cols:
+                conn.execute(text("ALTER TABLE clips ADD COLUMN uploaded_at DATETIME"))
             if "editor_state" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN editor_state JSON"))
             if "render_note" not in clip_cols:
@@ -58,7 +68,38 @@ def init_db(target_engine=None) -> None:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN tags JSON DEFAULT '[]'"))
             if "seo" not in clip_cols:
                 conn.execute(text("ALTER TABLE clips ADD COLUMN seo JSON"))
+            yt_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(youtube_tokens)")).fetchall()}
+            if "channel_id" not in yt_cols:
+                conn.execute(text("ALTER TABLE youtube_tokens ADD COLUMN channel_id VARCHAR(128)"))
+            if "channel_avatar" not in yt_cols:
+                conn.execute(text("ALTER TABLE youtube_tokens ADD COLUMN channel_avatar VARCHAR(1024)"))
+            if "channel_handle" not in yt_cols:
+                conn.execute(text("ALTER TABLE youtube_tokens ADD COLUMN channel_handle VARCHAR(128)"))
+            if "subscriber_count" not in yt_cols:
+                conn.execute(text("ALTER TABLE youtube_tokens ADD COLUMN subscriber_count INTEGER"))
+            if "video_count" not in yt_cols:
+                conn.execute(text("ALTER TABLE youtube_tokens ADD COLUMN video_count INTEGER"))
+            if "scopes" not in yt_cols:
+                conn.execute(text("ALTER TABLE youtube_tokens ADD COLUMN scopes JSON DEFAULT '[]'"))
+            if "token_valid" not in yt_cols:
+                conn.execute(text("ALTER TABLE youtube_tokens ADD COLUMN token_valid BOOLEAN DEFAULT 1"))
             settings_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(automation_settings)")).fetchall()}
+            if "auto_titles" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN auto_titles BOOLEAN DEFAULT 1"))
+            if "auto_descriptions" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN auto_descriptions BOOLEAN DEFAULT 1"))
+            if "auto_captions" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN auto_captions BOOLEAN DEFAULT 1"))
+            if "auto_upload" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN auto_upload BOOLEAN DEFAULT 0"))
+            if "auto_schedule" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN auto_schedule BOOLEAN DEFAULT 1"))
+            if "default_privacy" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN default_privacy VARCHAR(16) DEFAULT 'public'"))
+            if "daily_time_slots" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN daily_time_slots JSON DEFAULT '[\"10:00\", \"16:00\", \"20:00\"]'"))
+            if "preferred_days" not in settings_cols:
+                conn.execute(text("ALTER TABLE automation_settings ADD COLUMN preferred_days JSON DEFAULT '[0, 1, 2, 3, 4, 5, 6]'"))
             if "brand_kit" not in settings_cols:
                 conn.execute(text("ALTER TABLE automation_settings ADD COLUMN brand_kit JSON"))
             if "timezone" not in settings_cols:

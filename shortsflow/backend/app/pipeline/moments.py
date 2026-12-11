@@ -11,6 +11,10 @@ logger = logging.getLogger(__name__)
 _SENTENCE_END_RE = re.compile(r"[.!?]+[\"'\)\]]*$")
 
 LENGTH_BOUNDS: dict[str, tuple[float, float]] = {
+    "15s": (10.0, 20.0),
+    "30s": (22.0, 35.0),
+    "45s": (35.0, 50.0),
+    "60s": (48.0, 60.0),
     "<30s": (10.0, 29.5),
     "30-60s": (28.0, 60.0),
     "60-90s": (55.0, 90.0),

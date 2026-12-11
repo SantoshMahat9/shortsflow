@@ -323,8 +323,13 @@ def run_job_pipeline(
             db.add(clip_obj)
             created_clips.append(clip_obj)
 
+        # Respect AutomationSettings for title/description generation & caption toggles.
+        auto_cfg = db.get(AutomationSettings, 1)
+        gen_titles = True if auto_cfg is None else bool(auto_cfg.auto_titles)
+        gen_desc = True if auto_cfg is None else bool(auto_cfg.auto_descriptions)
+
         # When Claude key is absent but Groq key is configured, enrich initial titles & descriptions via Groq.
-        if settings.GROQ_API_KEY and not settings.ANTHROPIC_API_KEY and created_clips:
+        if settings.GROQ_API_KEY and not settings.ANTHROPIC_API_KEY and created_clips and (gen_titles or gen_desc):
             from concurrent.futures import ThreadPoolExecutor
             from app.services.seo import generate_seo
 
@@ -351,13 +356,13 @@ def run_job_pipeline(
                 for clip_item, res in pool.map(_enrich, created_clips):
                     if res:
                         clip_item.seo = res
-                        if res.get("titles"):
+                        if gen_titles and res.get("titles"):
                             clip_item.title = res["titles"][0][:95]
-                        if res.get("description"):
+                        if gen_desc and res.get("description"):
                             clip_item.description = res["description"]
-                        if res.get("hashtags"):
+                        if gen_desc and res.get("hashtags"):
                             clip_item.hashtags = res["hashtags"]
-                        if res.get("tags"):
+                        if gen_desc and res.get("tags"):
                             clip_item.tags = res["tags"]
 
         db.commit()
@@ -369,8 +374,11 @@ def run_job_pipeline(
             return
 
         brand = load_brand_kit(db)
+        auto_cfg = db.get(AutomationSettings, 1)
         render_tasks: list[dict] = []
         subtitle_mode = job.subtitle_mode or "generate"
+        if auto_cfg is not None and not auto_cfg.auto_captions:
+            subtitle_mode = "original"
         layout = job.reframe_mode or "single"
         for clip in clips:
             mask_band, caption_note = plan_caption_mask(abs_video, clip.start_sec, clip.end_sec, subtitle_mode)
@@ -457,6 +465,18 @@ def run_job_pipeline(
             job.failed_stage = st
             job.error_message = str(exc)
             _emit(db, job, "FAILED", slug, pct, f"Failed at {st}: {exc}", publisher)
+            try:
+                from app.services.youtube import record_notification
+
+                record_notification(
+                    db,
+                    kind="error",
+                    title=f"Job Failed at {st}",
+                    message=f'"{job.title}": {str(exc)[:300]}',
+                    job_id=job.id,
+                )
+            except Exception:
+                pass
             return job
 
     job.failed_stage = None

@@ -15,6 +15,7 @@ import { AutopilotView } from './components/AutopilotView';
 import { BrandKitView } from './components/BrandKitView';
 import { CalendarView } from './components/CalendarView';
 import { CreateView } from './components/CreateView';
+import { DashboardView } from './components/DashboardView';
 import { ExportModal } from './components/ExportModal';
 import { Header } from './components/Header';
 import { InspectorView } from './components/InspectorView';
@@ -39,7 +40,11 @@ import type {
 } from './types/studio';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('create');
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [quickUrl, setQuickUrl] = useState<string | undefined>(undefined);
+  const [theme, setTheme] = useState<'dark' | 'light'>(() =>
+    localStorage.getItem('sf-theme') === 'light' ? 'light' : 'dark'
+  );
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [activeJobTitle, setActiveJobTitle] = useState<string | undefined>(undefined);
   const [jobs, setJobs] = useState<JobRecord[]>([]);
@@ -202,6 +207,18 @@ export default function App() {
     window.scrollTo(0, 0);
   }, [activeTab]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    if (theme === 'light') {
+      root.classList.add('light');
+      root.classList.remove('dark');
+    } else {
+      root.classList.add('dark');
+      root.classList.remove('light');
+    }
+    localStorage.setItem('sf-theme', theme);
+  }, [theme]);
+
   const editorOpen = activeTab === 'inspector' && activeClip !== null;
   const totalClips = jobs.reduce((acc, j) => acc + j.clips.length, 0);
 
@@ -221,6 +238,8 @@ export default function App() {
         activeTab={activeTab}
         activeJobTitle={activeJobTitle}
         health={health}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onNewJob={() => setActiveTab('create')}
         onOpenPresets={editorOpen ? () => setPresetsOpen(true) : undefined}
         onOpenExport={editorOpen ? () => setExportOpen(true) : undefined}
@@ -228,9 +247,26 @@ export default function App() {
 
       <main className="lg:pl-60 pt-16 pb-20 lg:pb-0">
         <div className="mx-auto max-w-[1400px] px-4 py-6 sm:px-6">
+          {activeTab === 'dashboard' && (
+            <DashboardView
+              onNavigate={setActiveTab}
+              onStartUrlAutomation={(url) => {
+                setQuickUrl(url);
+                setActiveTab('create');
+              }}
+              onOpenJob={(id) => {
+                const found = jobs.find((j) => j.id === id);
+                setActiveJobId(id);
+                setActiveJobTitle(found?.title);
+                setActiveTab('results');
+              }}
+            />
+          )}
+
           {activeTab === 'create' && (
             <CreateView
               recentJobs={jobs}
+              initialUrl={quickUrl}
               onSubmitUpload={async (params) => {
                 const job = await uploadVideoJob(params);
                 setJobs((prev) => [job, ...prev]);
@@ -362,6 +398,7 @@ export default function App() {
 
           {activeTab === 'autopilot' && (
             <AutopilotView
+              health={health}
               onSettingsChanged={setAutoSettings}
               onOpenJob={(id) => {
                 setActiveJobId(id);

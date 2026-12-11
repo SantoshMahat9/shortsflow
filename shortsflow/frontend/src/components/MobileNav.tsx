@@ -11,7 +11,7 @@ interface MobileNavProps {
 export const MobileNav: React.FC<MobileNavProps> = ({ activeTab, onSelectTab }) => (
   <nav
     aria-label="Mobile navigation"
-    className="lg:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-7 border-t border-outline-variant/20 bg-surface-container-low pb-[env(safe-area-inset-bottom)]"
+    className="lg:hidden fixed bottom-0 inset-x-0 z-40 grid grid-cols-8 border-t border-outline-variant/20 bg-surface-container-low pb-[env(safe-area-inset-bottom)]"
   >
     {NAV_ITEMS.map(({ id, short, icon: Icon }) => (
       <button
